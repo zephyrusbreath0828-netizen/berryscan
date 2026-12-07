@@ -1,0 +1,26 @@
+rules_version = '2';
+
+// BerryScan v1.1.0 — Firestore セキュリティルール
+// 対象: analysis_records のみ（Storage / Authentication は未使用）
+// 追加・更新・削除・一覧取得を許可する（仕様: 個別削除・一括削除あり）
+// 公開範囲を限定する場合は Firebase App Check / Authentication の導入を推奨。
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 初回起動時に作成するコレクション自動生成マーカー
+    match /analysis_records/_bootstrap {
+      allow read, write: if true;
+    }
+
+    match /analysis_records/{recordId} {
+      allow read: if true;
+      allow create: if request.resource.data.createdAt is string
+                    && request.resource.data.colorScore is number
+                    && (!('analysisMode' in request.resource.data)
+                        || request.resource.data.analysisMode in ['whole', 'fruit', 'peel', 'flesh', 'core', 'custom'])
+                    && (!('maskArea' in request.resource.data) || request.resource.data.maskArea is number)
+                    && (!('confidenceScore' in request.resource.data) || request.resource.data.confidenceScore is number);
+      allow update: if request.resource.data.createdAt == resource.data.createdAt;
+      allow delete: if true;
+    }
+  }
+}
