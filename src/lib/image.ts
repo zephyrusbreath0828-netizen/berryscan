@@ -1,10 +1,8 @@
 /** 画像の読み込み・回転・サムネイル生成（すべてブラウザ内で処理） */
-import { maskBBox } from './segment';
+import type { Region } from '../types';
 
 const MAX_EDGE = 1400;
 const THUMB_EDGE = 640;
-/** セグメンテーション処理用の作業解像度 */
-export const WORK_EDGE = 560;
 
 export type LoadedImage = {
   canvas: HTMLCanvasElement;
@@ -98,45 +96,29 @@ export function canvasToBlob(canvas: HTMLCanvasElement, quality = 0.9): Promise<
   });
 }
 
-/** セグメンテーション用の縮小画像と ImageData */
-export function createWorkingImage(canvas: HTMLCanvasElement, maxEdge = WORK_EDGE): { canvas: HTMLCanvasElement; imageData: ImageData; width: number; height: number; scale: number } {
-  const scale = Math.min(1, maxEdge / Math.max(canvas.width, canvas.height));
-  const w = Math.max(16, Math.round(canvas.width * scale));
-  const h = Math.max(16, Math.round(canvas.height * scale));
+/** 解析領域を切り出したサムネイル（= 選択領域のプレビュー） */
+export async function cropRegionThumbnail(canvas: HTMLCanvasElement, region: Region, maxEdge = THUMB_EDGE): Promise<Blob> {
+  const x = region.shape === 'rect' ? region.x : region.cx - region.r;
+  const y = region.shape === 'rect' ? region.y : region.cy - region.r;
+  const w = region.shape === 'rect' ? region.w : region.r * 2;
+  const h = region.shape === 'rect' ? region.h : region.r * 2;
+  const sw = Math.max(8, Math.min(canvas.width - x, w));
+  const sh = Math.max(8, Math.min(canvas.height - y, h));
+  const scale = Math.min(1, maxEdge / Math.max(sw, sh));
   const out = document.createElement('canvas');
-  out.width = w;
-  out.height = h;
-  const ctx = out.getContext('2d', { willReadFrequently: true });
-  if (!ctx) throw new Error('キャンバスを初期化できませんでした。');
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(canvas, 0, 0, w, h);
-  return { canvas: out, imageData: ctx.getImageData(0, 0, w, h), width: w, height: h, scale };
-}
-
-/** 解析対象マスクの外接矩形で切り出したサムネイル */
-export async function cropMaskThumbnail(
-  canvas: HTMLCanvasElement,
-  mask: Uint8Array,
-  maskWidth: number,
-  maskHeight: number,
-  maxEdge = THUMB_EDGE,
-): Promise<Blob> {
-  const box = maskBBox(mask, maskWidth, maskHeight);
-  const scaleX = canvas.width / maskWidth;
-  const scaleY = canvas.height / maskHeight;
-  const pad = 2;
-  const x = Math.max(0, (box.x - pad) * scaleX);
-  const y = Math.max(0, (box.y - pad) * scaleY);
-  const w = Math.max(8, Math.min(canvas.width - x, (box.w + pad * 2) * scaleX));
-  const h = Math.max(8, Math.min(canvas.height - y, (box.h + pad * 2) * scaleY));
-  const scale = Math.min(1, maxEdge / Math.max(w, h));
-  const out = document.createElement('canvas');
-  out.width = Math.max(1, Math.round(w * scale));
-  out.height = Math.max(1, Math.round(h * scale));
+  out.width = Math.max(1, Math.round(sw * scale));
+  out.height = Math.max(1, Math.round(sh * scale));
   const ctx = out.getContext('2d');
   if (!ctx) throw new Error('サムネイルを生成できませんでした。');
   ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(canvas, x, y, w, h, 0, 0, out.width, out.height);
+  if (region.shape === 'circle') {
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(out.width / 2, out.height / 2, out.width / 2, 0, Math.PI * 2);
+    ctx.clip();
+  }
+  ctx.drawImage(canvas, x, y, sw, sh, 0, 0, out.width, out.height);
+  if (region.shape === 'circle') ctx.restore();
   return canvasToBlob(out, 0.86);
 }
 

@@ -9,8 +9,6 @@ export const DEFAULT_SETTINGS: StoredSettings = {
   excludeBackground: true,
   whiteBalance: true,
   analysisCount: 0,
-  peelRatio: 15,
-  coreRatio: 10,
 };
 
 export function loadSettings(): StoredSettings {
@@ -24,8 +22,6 @@ export function loadSettings(): StoredSettings {
       excludeBackground: p.excludeBackground ?? DEFAULT_SETTINGS.excludeBackground,
       whiteBalance: p.whiteBalance ?? DEFAULT_SETTINGS.whiteBalance,
       analysisCount: typeof p.analysisCount === 'number' ? p.analysisCount : 0,
-      peelRatio: typeof p.peelRatio === 'number' ? p.peelRatio : DEFAULT_SETTINGS.peelRatio,
-      coreRatio: typeof p.coreRatio === 'number' ? p.coreRatio : DEFAULT_SETTINGS.coreRatio,
     };
   } catch {
     return { ...DEFAULT_SETTINGS };

@@ -1,11 +1,10 @@
 import { Link } from 'react-router-dom';
-import { TrendingUp } from 'lucide-react';
+import { BarChart3, TrendingUp } from 'lucide-react';
 import { useApp } from '../state/AppContext';
 import { Card, EmptyState, SectionHeader, Spinner } from '../components/ui';
 import { PageHeading } from '../components/Layout';
-import { BarsChart, Heatmap, Histogram, MultiLineChart, TrendChart, VarietyBars } from '../components/charts';
-import { histogram, modeAverages, modeSeries, modeVarietyMatrix, summary, timeSeries, varietyAverages } from '../lib/stats';
-import { ANALYSIS_MODE_MAP } from '../types';
+import { Histogram, TrendChart, VarietyBars } from '../components/charts';
+import { histogram, summary, timeSeries, varietyAverages } from '../lib/stats';
 
 export default function AnalyticsPage() {
   const { records, loading } = useApp();
@@ -13,9 +12,6 @@ export default function AnalyticsPage() {
   const points = timeSeries(records);
   const bins = histogram(records.map((r) => r.colorScore));
   const varieties = varietyAverages(records);
-  const modes = modeAverages(records);
-  const series = modeSeries(records);
-  const matrix = modeVarietyMatrix(records);
 
   return (
     <div>
@@ -40,25 +36,6 @@ export default function AnalyticsPage() {
               </Card>
             ))}
           </div>
-
-          <Card className="p-5">
-            <SectionHeader eyebrow="Segments" title="解析対象の比較" description="果実全体・果皮・果肉・中心部などの区分別平均スコア。" />
-            <div className="mt-4 grid gap-4 lg:grid-cols-2">
-              <BarsChart items={modes.map((m) => ({ label: m.label, value: m.mean, color: m.color, sub: `n=${m.count}` }))} />
-              <div>
-                <p className="mb-2 text-[10.5px] text-ink-400">測定日ごとの区分別スコア</p>
-                <MultiLineChart labels={series.dates} series={series.series} height={170} />
-              </div>
-            </div>
-            <div className="mt-4">
-              <p className="mb-2 text-[10.5px] text-ink-400">品種 × 解析対象のヒートマップ（平均スコア）</p>
-              <Heatmap
-                rows={matrix.varieties}
-                cols={matrix.modes.map((m) => ({ label: ANALYSIS_MODE_MAP[m].short, color: ANALYSIS_MODE_MAP[m].color }))}
-                values={matrix.cells}
-              />
-            </div>
-          </Card>
 
           <Card className="p-5">
             <SectionHeader eyebrow="Time series" title="時系列推移" description="測定日順の果肉色スコア。点にカーソルを合わせると詳細が出ます。" />

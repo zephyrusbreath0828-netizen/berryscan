@@ -1,196 +1,311 @@
-# BerryScan v1.1.0 — イチゴ果肉色アナライザー
+# BerryScan v1.0.0 — イチゴ果肉色アナライザー
 
-果実断面画像から **果実全体・果皮・果肉・中心部・ヘタ** を自動抽出し、解析対象を選ぶだけで果肉色を定量評価する PWA です。v1.1.0 では従来の矩形／円形選択を廃止し、OpenCV.js と同等の画像処理パイプラインによるマスクベースの解析へ移行しました。
+イチゴ果実断面画像から果肉領域を抽出し、**RGB / HSV / CIELAB** を算出して
+**Red Index・赤色面積率・色ムラ指数・果肉色スコア** を自動評価する研究・育種支援 PWA です。
 
-- React 18 + TypeScript + Vite 5 + Tailwind CSS
-- Firebase Firestore（`analysis_records` のみ）＋ IndexedDB（画像・マスク）
-- PWA（Android Chrome / iPhone Safari）、Vercel デプロイ対応
-- 画像はブラウザ内で処理し、クラウドへ送信しません
-
----
-
-## v1.1.0 の変更点
-
-| 項目 | v1.0.0 | v1.1.0 |
-| --- | --- | --- |
-| 領域指定 | 矩形 / 円形 / 自動矩形 / 自動円形 | **果実全体・果皮・果肉・中心部・ヘタの自動抽出**（図形は描かない） |
-| 解析対象の選択 | 図形 | ラジオボタン（6区分） |
-| プレビュー | 図形枠 | 対象＝カラー、非対象＝グレー60% |
-| 認識精度 | 検出信頼度（0–1） | **0–100% 表示**（充実度・Otsu 分離度・画面端接触・面積妥当性） |
-| 手動修正 | 領域の移動・リサイズ | 追加／削除／ポリゴン／自由描画／消しゴム・ブラシ5段階・Undo/Redo・50–800% ズーム |
-| 保存 | 画像・サムネイル | ＋認識輪郭・解析対象マスク・編集履歴 |
-| 比較 | 品種・時系列 | ＋同一画像の区分別比較（棒・折れ線・ヒートマップ） |
-| Firestore | 24項目 | ＋`analysisMode` `confidenceScore` `maskArea` `manualCorrection` `peelRatio` `coreRatio` |
-| 既存データ | — | v1.0.0 レコードを非破壊で読み込み（既定値補完） |
+- スマートフォン（Android / iPhone）・PC で利用可能な完全レスポンシブ
+- PWA（ホーム画面追加・オフライン起動）
+- **解析結果のみ Firestore**、**画像は端末内 IndexedDB** に保存
+- 画像処理はすべてブラウザ内で実行（サーバー・外部 API へ送信しない）
+- Firebase Spark プラン（無料・クレジットカード不要）で運用可能
 
 ---
 
-## 自動セグメンテーション
+## 主な機能
 
-1. 画像読込（長辺 560px に縮小して処理）
-2. ノイズ除去 — Gaussian Blur 5×5（分離畳み込み）
-3. 背景除去 — Otsu 法による二値化（画像外周の輝度から前景極性を判定）
-4. 輪郭抽出 — `findContours` 相当（OpenCV.js 利用時は `cv.findContours`）
-5. 最大輪郭取得 — 最大連結成分を果実本体として採用
-6. Convex Hull — 輪郭を凸包で平滑化
-7. マスク生成 — 凸包を充填し、距離変換で果実内部の境界距離を算出
-
-**セグメント定義**
-
-- ヘタ：果実近傍の緑色画素（HSV H 65–180 / S ≥ 0.13）
-- 果実全体：果実マスク
-- 果皮：境界距離 ≤ 果皮比率 × 最大距離（初期値 15%、5–25% で変更可）
-- 中心部：重心・二次モーメントから推定した楕円（面積比 初期値 10%、5–25% で変更可）
-- 果肉：**果実全体 − 果皮 − 中心部**
-- ヘタを含む全体：果実 ∪ ヘタ
-
-OpenCV.js は `public/opencv/opencv.js` に同梱し、アイドル時に遅延読込します。初期化済みの場合は輪郭抽出に使用し、未初期化・読込失敗時は同等の純 JavaScript 実装で解析を継続します（UI を止めないため）。Service Worker では OpenCV.js を precache 対象外とし、Runtime Cache（CacheFirst）に保存します。
-
-### 品質管理
-
-- 解析対象面積が画像全体の **5% 未満**／**95% 以上** → 警告表示
-- 認識精度 45% 未満 → 手動修正を促すメッセージ
-- 輪郭検出失敗時 → 中央楕円のフォールバック＋手動修正への誘導
+| 機能 | 内容 |
+| --- | --- |
+| 4 ステップ解析 | ① 撮影情報 → ② 画像表示 → ③ 領域選択 → ④ 解析実行 |
+| 領域選択 | 矩形・円形に対応。ドラッグで作成、移動・リサイズ・ズーム、自動検出 |
+| 画像形式 | jpg / jpeg / png / heic（スマホのカメラ撮影にも対応） |
+| 色指標 | RGB / HSV（色相は円周平均）/ Lab（D65, 2°） |
+| 評価指標 | Red Index・赤色面積率・色ムラ指数・果肉色スコア（0〜100、5 段階） |
+| カラー補正 | ホワイトバランス補正（グレーワールド法）ON/OFF・補正前後の比較表示 |
+| ダッシュボード | 登録解析数 / 品種数 / 個体数 / 平均スコア / 最近の解析 |
+| 解析履歴 | 品種名・個体ID・測定日で検索、新しい順 / 古い順 / スコア順ソート、ページング |
+| 品種比較 | 品種平均果肉色スコアの棒グラフとサマリ表 |
+| グラフ | 時系列推移 / 品種比較 / スコア分布ヒストグラム |
+| 削除 | 個別削除・一括削除（確認ダイアログ必須） |
+| エクスポート | CSV（UTF-8 BOM）/ Excel（指標定義シート付き） |
+| オフライン | Service Worker によるアプリシェル、Firestore 永続キャッシュ |
 
 ---
 
-## 解析指標
+## 技術構成
 
-- RGB / HSV / Lab 平均
-- Red Index = (R − G) / (R + G)
-- 赤色面積率 = a* ≥ しきい値（既定 20）の画素割合
-- 色ムラ指数 = a* の標準偏差
-- 果肉色スコア = 0.45·norm(a*) + 0.30·norm(RedIndex) + 0.25·norm(赤色面積率)
-  - `norm(a*) = (a* − 10) / 38`、`norm(RI) = (RI − 0.10) / 0.50`、`norm(面積率) = 面積率 / 85`
-- 階級：80+ 濃赤 / 60–79 赤 / 40–59 中間 / 20–39 淡赤 / <20 白色傾向
-- ホワイトバランス：グレーワールド法（ゲイン 0.6–1.6、ON/OFF）
+| 領域 | 技術 |
+| --- | --- |
+| Frontend | React 18 + TypeScript + Vite 5 |
+| UI | Tailwind CSS（モバイル優先・完全レスポンシブ） |
+| Database | Firebase **Firestore のみ**（`firebase` v13 Web SDK / npm） |
+| Local Storage | IndexedDB `berryscan_local`（画像専用） |
+| PWA | manifest.json + Service Worker（vite-plugin-pwa / Workbox） |
+| Hosting | Vercel |
+| グラフ | 依存を増やさない軽量 SVG チャート（自作） |
 
-背景はマスクで除去済みのため、v1.1.0 では「背景除外」オプションは使用しません（設定画面の表示は v1.0 互換のため残置）。
+### Firebase の利用範囲
+
+| サービス | 利用 |
+| --- | --- |
+| Firestore | **使用する**（`analysis_records` のみ） |
+| Firebase Storage | 使用しない |
+| Firebase Authentication | 使用しない |
+| Google Analytics | 使用しない |
 
 ---
 
-## セットアップ
+## クイックスタート
 
 ```bash
-npm install
-cp .env.example .env.local   # Firebase の値を入力
+npm ci
+cp .env.example .env.local   # Firebase の設定値を入力（空でもローカルモードで動作）
 npm run dev                  # http://localhost:5173
+npm run build                # 本番ビルド
+npm run preview              # PWA 確認
 ```
 
-`.env.local`（Git 管理外）に 6 項目を設定します。
+---
 
+## 環境変数（`.env.local`）
+
+Firebase コンソール → プロジェクトの設定 → マイアプリ（Web）で確認できます。
+**値はソースコードへ直接書かず、必ず環境変数で管理してください。**
+
+```dotenv
+VITE_FIREBASE_API_KEY=AIza...
+VITE_FIREBASE_AUTH_DOMAIN=berryscan-5204b.firebaseapp.com
+VITE_FIREBASE_PROJECT_ID=berryscan-5204b
+VITE_FIREBASE_MESSAGING_SENDER_ID=123456789012
+VITE_FIREBASE_APP_ID=1:123456789012:web:abcdef
+VITE_FIREBASE_MEASUREMENT_ID=G-XXXXXXX
 ```
-VITE_FIREBASE_API_KEY=
-VITE_FIREBASE_AUTH_DOMAIN=
-VITE_FIREBASE_PROJECT_ID=
-VITE_FIREBASE_MESSAGING_SENDER_ID=
-VITE_FIREBASE_APP_ID=
-VITE_FIREBASE_MEASUREMENT_ID=
-```
 
-値が未設定の場合は **ローカルモード**（Firestore へ送信せず端末内に保存）で動作します。
+`API_KEY` / `PROJECT_ID` / `APP_ID` が揃ったときのみ Firestore へ接続します。
+未設定の場合は IndexedDB ローカルモードで全機能が動作します（`MEASUREMENT_ID` は Analytics 未使用のため参照のみ）。
 
-### Firestore
+---
 
-- プロジェクト：`berryscan-5204b`、コレクション：`analysis_records` のみ
-- 初回起動時に `_bootstrap` マーカーを冪等作成（一覧・集計から除外）
-- Storage / Authentication / Analytics は使用しません
+## Firebase 設定手順
+
+1. [Firebase コンソール](https://console.firebase.google.com/) でプロジェクト `berryscan-5204b` を開く。
+2. **Firestore Database** を作成（Native mode）。
+3. プロジェクト設定 → マイアプリ → Web アプリを追加し、設定値を `.env.local` に貼り付ける。
+4. セキュリティルールを反映する。
 
 ```bash
-firebase deploy --only firestore:rules,firestore:indexes
+npm i -g firebase-tools
+firebase login
+firebase deploy --only firestore:rules   # firestore.rules を反映
 ```
 
-`analysis_records` のフィールド（24 + 追加6）
+コンソールの「ルール」タブに貼り付けて公開しても同じです。
+
+---
+
+## Firestore 接続手順
+
+- コレクション: **`analysis_records`**
+- 初回起動時に `repository.ensureCollection()` が実行され、コレクションが空の場合は
+  `_bootstrap` マーカードキュメントを冪等に作成します（一覧・集計・出力からは除外）。
+- 接続設定は `src/lib/firebase.ts`。`persistentLocalCache` を有効化しているため、
+  オフラインでも読み書きでき、復帰後に自動同期されます。
+
+### 保存項目（analysis_records）
+
+`id` / `createdAt` / `varietyName` / `plantId` / `fruitNo` / `measurementDate` /
+`cultivationGroup` / `comment` / `rMean` / `gMean` / `bMean` / `hMean` / `sMean` / `vMean` /
+`lValue` / `aValue` / `bValue` / `redIndex` / `redRatio` / `colorVariance` / `colorScore` /
+`deviceType` / `captureDateTime` / `lightingCondition`
+
+画像（Blob・URL）は保存しません。ドキュメント ID は UUID、`id` フィールドにも同じ値を保持します。
+
+### 書き込み・取得
+
+| 操作 | 実装 | API |
+| --- | --- | --- |
+| 追加 | `repository.create()` | `setDoc` |
+| 更新 | `repository.update()` | `updateDoc` |
+| 個別削除 | `repository.remove()` | `deleteDoc` |
+| 一括削除 | `repository.removeMany()` | `writeBatch`（400 件ずつ） |
+| 一覧取得 | `repository.page()` | `getDocs` + `orderBy` + `startAfter`（24 件） |
+| 件数 | `repository.count()` | `getCountFromServer`（集計 1 回） |
+
+### セキュリティルール
+
+```javascript
+match /analysis_records/_bootstrap { allow read, write: if true; }
+match /analysis_records/{recordId} {
+  allow read: if true;
+  allow create: if request.resource.data.createdAt is string
+                && request.resource.data.colorScore is number;
+  allow update: if request.resource.data.createdAt == resource.data.createdAt;
+  allow delete: if true;
+}
+```
+
+ログインなし運用のため読み書きを許可しています。公開範囲を限定する場合は
+Firebase App Check / Authentication の導入を推奨します。
+
+---
+
+## IndexedDB（`berryscan_local`）
+
+画像専用のローカル DB です。Firestore へは同期しません。
+
+### `local_images`
 
 | フィールド | 型 | 内容 |
 | --- | --- | --- |
-| `id` `createdAt` `varietyName` `plantId` `fruitNo` `measurementDate` `cultivationGroup` `comment` | string | 試料情報 |
-| `rMean` `gMean` `bMean` `hMean` `sMean` `vMean` `lValue` `aValue` `bValue` `redIndex` `redRatio` `colorVariance` `colorScore` | number | 色指標 |
-| `deviceType` `captureDateTime` `lightingCondition` | string | 撮影情報 |
-| `analysisMode` | string | `whole` / `fruit` / `peel` / `flesh` / `core` / `custom` |
-| `confidenceScore` | number | 自動認識精度 0–100 |
-| `maskArea` | number | 解析対象面積（画像全体に対する %） |
-| `manualCorrection` | boolean | 手動修正の有無 |
-| `peelRatio` | number | 果皮リング厚み（%） |
-| `coreRatio` | number | 中心部径（面積比 %） |
+| `id` | string | 解析 ID（= Firestore ドキュメント ID） |
+| `createdAt` | string | 保存日時 |
+| `imageBlob` | Blob | 解析画像（長辺 1400px に縮小した JPEG） |
+| `imageName` | string | 元ファイル名 |
+| `thumbnailBlob` | Blob | 選択領域を切り出したサムネイル |
 
-### IndexedDB（`berryscan_local`, version 2）
+### `analysis_cache`
 
-| ストア | 内容 |
+| フィールド | 型 | 内容 |
+| --- | --- | --- |
+| `id` | string | 解析 ID |
+| `linkedImageId` | string | `local_images.id` |
+| `colorScore` | number | 果肉色スコア |
+| `redIndex` | number | Red Index |
+| `aValue` | number | Lab a* |
+| `createdAt` | string | 保存日時 |
+
+---
+
+## 画面構成
+
+| 画面 | 内容 |
 | --- | --- |
-| `local_images` | 元画像・サムネイル（v1.0 から継続） |
-| `analysis_cache` | スコア索引（`analysisMode` を追加） |
-| `analysis_masks` | **v1.1.0 追加**：解析対象マスク（PNG）・認識輪郭（正規化座標）・編集履歴・区分別スコア |
-
-DB version 1 → 2 はストア追加のみで、既存レコードは変更しません。
-
-### マイグレーション
-
-- v1.0.0 レコードは読み込み時に `withV110Defaults()` で補完（`analysisMode='fruit'`、`confidenceScore=0`、`maskArea=0`、`manualCorrection=false`、`peelRatio=15`、`coreRatio=10`）
-- 端末内の旧レコードは初回起動時に一度だけ書き戻し（`berryscan:migration:v110` フラグ）
-- Firestore 側は読み取り時に補完するため、既存ドキュメントの書き換えは不要
-- 記録詳細では旧形式であることを明示
+| ホーム | 登録解析数・品種数・個体数・平均スコア、最近の解析、品種別平均 |
+| 新規解析 | 品種名 / 個体ID / 果実番号 / 測定日 / 栽培区分 / コメント / 撮影条件（自然光・LED・蛍光灯・その他） |
+| 解析履歴 | 検索（品種名・個体ID・測定日）、ソート、一括削除、CSV / Excel |
+| 結果詳細 | 解析画像・選択領域・RGB / HSV / Lab・各指標・スコア、編集・削除 |
+| 品種比較 | 品種平均果肉色スコアの棒グラフ + サマリ表 |
+| 分析 | 時系列推移・品種比較・スコア分布ヒストグラム |
+| 設定 | 保存先、解析パラメータ、PWA、エクスポート |
 
 ---
 
-## 画面
+## 解析アルゴリズム
 
-1. **ホーム** — 登録解析数・品種数・個体数・平均スコア・最近の解析
-2. **新規解析** — 試料情報 → 自動認識 → 解析対象／手動修正 → 解析結果・区分別比較
-3. **解析履歴** — 検索・解析対象フィルタ・並び替え・24件ページング・一括削除・CSV/Excel
-4. **品種比較** — 品種別平均・分布
-5. **分析** — 時系列・区分別比較（棒／折れ線／ヒートマップ）・品種×区分ヒートマップ
-6. **設定** — しきい値・補正・保存容量・PWA
+### 前処理
 
-### 手動修正モード
+1. HEIC はブラウザ内で JPEG に変換（`heic2any`）
+2. EXIF の向きを反映してデコード
+3. 長辺 1400px に縮小（解析用）
 
-- ツール：領域追加 / 領域削除（連結領域） / ポリゴン / 自由描画 / 消しゴム / 移動
-- ブラシ：5 / 10 / 20 / 50 / 100 px
-- Undo / Redo（最大24操作）
-- ズーム：50 / 100 / 200 / 400 / 800%（ボタン＋ピンチ）
-- 1本指描画・2本指ズーム・ドラッグ移動（`touch-action: none`）
-- 修正内容は解析対象マスクと編集履歴として IndexedDB に保存
+### 色指標
+
+| 指標 | 算出 |
+| --- | --- |
+| RGB 平均 | 領域内の単純平均 |
+| HSV 平均 | S/V は平均、H は彩度重み付き円周平均 |
+| Lab | sRGB → XYZ(D65) → CIELAB（2°） |
+| Red Index | `(R − G) / (R + G)` |
+| 赤色面積率 | `a* ≥ しきい値`（既定 20）の画素割合（%） |
+| 色ムラ指数 | 領域内 `a*` の標準偏差 |
+| 果肉色スコア | `0.45×norm(a*) + 0.30×norm(RI) + 0.25×norm(面積率)` |
+
+`norm(a*) = (a* − 10) / 38`、`norm(RI) = (RI − 0.10) / 0.50`、`norm(面積率) = 面積率 / 85`（0〜1 にクリップ）
+
+### 色階級
+
+| スコア | 階級 |
+| --- | --- |
+| 80–100 | 濃赤 |
+| 60–79 | 赤 |
+| 40–59 | 中間 |
+| 20–39 | 淡赤 |
+| 0–19 | 白色傾向 |
+
+### ホワイトバランス補正
+
+グレーワールド法。領域内の平均 RGB からチャンネルゲインを算出（0.6〜1.6 にクランプ）し、
+各画素へ適用してから指標を再計算します。ON/OFF 切替と補正前後の比較表示に対応。
+
+### 自動検出
+
+長辺 320px に縮小 → HSV 赤マスク（H ≤ 45° または ≥ 312°、S ≥ 0.24）→
+最大連結成分の外接矩形から矩形 / 円形の初期領域を推定します。
+検出できない場合は画像中央にフォールバックします。
 
 ---
 
-## 検証（このビルドで実施）
+## PWA
 
-- `npx tsc --noEmit` / `npm run build` 成功
-- ヘッドレス Chrome による E2E（ローカルモード）
-  - 画像選択 → 自動認識（認識精度 100%、果実面積 42.6%、方式 Canvas）→ 解析対象「果肉のみ」→ 手動修正（描画・Undo・Redo）→ 解析 → 保存 → 詳細表示
-  - 保存値：`analysisMode=flesh` / `confidenceScore=100` / `maskArea=28.55` / `manualCorrection=true` / `peelRatio=15` / `coreRatio=10`
-  - IndexedDB：`analysis_masks` に1件保存、`local_images` / `analysis_cache` / `analysis_masks` の3ストアを確認
-  - 区分別比較（全体・果実・果皮・果肉・中心）のスコア・a*・RI・赤色率・色ムラを表示
-  - コンソール／ページエラー 0 件
-- v1.0.0 レコードの既定値補完を単体テストで確認（`withV110Defaults`）。ブラウザでの旧レコード詳細表示は、このサンドボックスのヘッドレス描画がタイムアウトしたため未確認
-
-未検証：実 Firebase プロジェクトへの接続（API キー未設定）、実機 iOS/Android でのピンチ操作、OpenCV.js 初期化後の cv パス（このサンドボックスでは初期化が完了しないため JS 実装で検証）。
+- `public/manifest.json`（名前・アイコン 3 種・スクリーンショット・ショートカット）
+- Service Worker（`vite-plugin-pwa` / `generateSW`、`registerType: 'autoUpdate'`）
+- アプリシェルをプリキャッシュし、オフライン起動に対応
+- Android Chrome: インストールプロンプト / iPhone Safari: 共有 → ホーム画面に追加
 
 ---
 
-## デプロイ（Vercel）
+## Vercel デプロイ手順
 
-```bash
-npm run build
-vercel --prod
-```
+1. GitHub に push します（`.gitignore` で `node_modules` / `dist` / `.env.local` を除外済み）。
+2. Vercel → **New Project** → リポジトリを選択（Framework: Vite を自動検出）。
+3. **Environment Variables** に `VITE_FIREBASE_*` の 6 項目を登録。
+4. Deploy。`vercel.json` に SPA リワイトとキャッシュヘッダーを定義済みです。
 
-Vercel の Environment Variables に `VITE_FIREBASE_*` 6 項目を登録してください。`vercel.json` に SPA リライト設定済みです。
+Firestore ルールは Vercel では管理されないため、Firebase 側で別途デプロイしてください。
 
-## 構成
+---
+
+## GitHub 公開可能な構成
 
 ```
 src/
-  lib/
-    segment.ts    自動セグメンテーション（OpenCV.js / JS フォールバック）
-    analyze.ts    マスクベースの色指標・スコア
-    db.ts         IndexedDB（v2: analysis_masks 追加）
-    repository.ts Firestore/IndexedDB リポジトリ・マイグレーション
-    image.ts      画像読込・回転・マスクサムネイル
-    export.ts     CSV（BOM）/ Excel
-  components/
-    MaskEditor.tsx  プレビュー・手動修正エディタ
-    charts.tsx      SVG チャート（棒・折れ線・ヒートマップ）
-  pages/           Home / NewAnalysis / Records / RecordDetail / Varieties / Analytics / Settings
-public/opencv/opencv.js   OpenCV.js 4.10.0（遅延読込）
+├─ lib/
+│  ├─ firebase.ts     # Firebase 初期化（Firestore のみ・環境変数）
+│  ├─ repository.ts   # Firestore 追加/更新/削除/一覧 + ページング + 未同期キュー
+│  ├─ db.ts           # IndexedDB berryscan_local（local_images / analysis_cache）
+│  ├─ analyze.ts      # 領域解析・スコア・自動検出・WB 補正
+│  ├─ color.ts        # 色空間変換
+│  ├─ image.ts        # HEIC 変換・回転・サムネイル・EXIF 撮影日時
+│  ├─ export.ts       # CSV / Excel
+│  ├─ stats.ts        # 検索・集計・整形
+│  ├─ settings.ts     # 端末設定
+│  └─ pwa.ts          # Service Worker 登録・インストール・オンライン状態
+├─ components/        # Layout / RegionEditor / charts / ui / ScoreRing
+├─ pages/             # Home / NewAnalysis / Records / RecordDetail / Varieties / Analytics / Settings
+└─ state/AppContext.tsx
+firestore.rules        # セキュリティルール
+firebase.json          # Firebase CLI 設定
+firestore.indexes.json # 複合インデックス（現状なし）
+.github/workflows/ci.yml
 ```
+
+---
+
+## エラーハンドリング
+
+| 状況 | 挙動 |
+| --- | --- |
+| 画像解析失敗 | 領域が小さい / 有効画素なし を個別メッセージで表示し、領域の再設定を促す |
+| HEIC 変換失敗 | iPhone の設定変更または JPEG 保存を案内 |
+| Firestore 保存失敗 | 端末内に保存し「未同期」として保持。設定画面から再送可能（データを失わない） |
+| IndexedDB 保存失敗 | 空き容量の確認を促すメッセージを表示 |
+| 読み込み失敗 | 端末内キャッシュへフォールバックして表示 |
+
+---
+
+## 検証済み
+
+- `npx tsc --noEmit` / `npm run build` 成功
+- Firestore エミュレータ（`firestore.rules` 適用）で追加・更新・一覧・削除・一括削除・ルール検証
+- ヘッドレス Chrome で画像アップロード → 領域選択 → 解析 → 保存 → 履歴 → 編集 → 削除を確認
+- CSV / Excel 出力、PWA 登録、オフライン起動
+
+**未検証**: 実プロジェクト `berryscan-5204b` への接続（API キー等の実値が開発環境にないため）。
+
+---
+
+## 制約・注意
+
+- 認証なし運用のため Firestore ルールは公開読み書きです。公開範囲を限定する場合は App Check / Authentication を導入してください。
+- 画像は端末内のみに保存されるため、別端末では過去の画像は表示されません（数値は Firestore から復元）。
+- 色指標は照明・露出・台紙の影響を受けます。同一撮影条件での比較を前提としてください。
+- Firestore 無料枠には読み書き上限があります。本アプリはページングとキャッシュで読み取りを削減しています。

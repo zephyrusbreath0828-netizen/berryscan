@@ -1,18 +1,15 @@
 /**
- * IndexedDB（berryscan_local）
- *  local_images   : 元画像・サムネイル
+ * IndexedDB（berryscan_local）— 画像専用ストア
+ *  local_images   : 画像・サムネイル
  *  analysis_cache : 解析結果のローカル索引（スコア等）
- *  analysis_masks : 認識輪廓・解析対象マスク・編集履歴（v1.1.0 追加）
- * Firestore には画像・マスクを保存しない。
- * DB version 1 からの移行は既存ストアに触れず、新ストアを追加するだけ。
+ * Firestore には画像を保存しない。
  */
-import type { AnalysisCacheEntry, LocalImage, LocalMask } from '../types';
+import type { AnalysisCacheEntry, LocalImage } from '../types';
 
 const DB_NAME = 'berryscan_local';
-const DB_VERSION = 2;
+const DB_VERSION = 1;
 const STORE_IMAGES = 'local_images';
 const STORE_CACHE = 'analysis_cache';
-const STORE_MASKS = 'analysis_masks';
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -33,9 +30,6 @@ function openDb(): Promise<IDBDatabase> {
         const store = db.createObjectStore(STORE_CACHE, { keyPath: 'id' });
         store.createIndex('createdAt', 'createdAt');
         store.createIndex('linkedImageId', 'linkedImageId');
-      }
-      if (!db.objectStoreNames.contains(STORE_MASKS)) {
-        db.createObjectStore(STORE_MASKS, { keyPath: 'id' });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -85,29 +79,16 @@ export const imageDb = {
   async deleteCache(id: string): Promise<void> {
     await tx(STORE_CACHE, 'readwrite', (s) => s.delete(id));
   },
-  /* --- マスク（v1.1.0） --- */
-  async putMask(mask: LocalMask): Promise<void> {
-    await tx(STORE_MASKS, 'readwrite', (s) => s.put(mask));
-  },
-  async getMask(id: string): Promise<LocalMask | null> {
-    const row = await tx<LocalMask | undefined>(STORE_MASKS, 'readonly', (s) => s.get(id));
-    return row ?? null;
-  },
-  async deleteMask(id: string): Promise<void> {
-    await tx(STORE_MASKS, 'readwrite', (s) => s.delete(id));
-  },
   async deleteManyCache(ids: string[]): Promise<void> {
     await openDb().then(
       (db) =>
         new Promise<void>((resolve, reject) => {
-          const transaction = db.transaction([STORE_IMAGES, STORE_CACHE, STORE_MASKS], 'readwrite');
+          const transaction = db.transaction([STORE_IMAGES, STORE_CACHE], 'readwrite');
           const images = transaction.objectStore(STORE_IMAGES);
           const cache = transaction.objectStore(STORE_CACHE);
-          const masks = transaction.objectStore(STORE_MASKS);
           ids.forEach((id) => {
             images.delete(id);
             cache.delete(id);
-            masks.delete(id);
           });
           transaction.oncomplete = () => resolve();
           transaction.onerror = () => reject(transaction.error ?? new Error('削除に失敗しました。'));
@@ -117,7 +98,6 @@ export const imageDb = {
   async clearImages(): Promise<void> {
     await tx(STORE_IMAGES, 'readwrite', (s) => s.clear());
     await tx(STORE_CACHE, 'readwrite', (s) => s.clear());
-    await tx(STORE_MASKS, 'readwrite', (s) => s.clear());
   },
   async estimate(): Promise<{ usage: number; quota: number } | null> {
     if (!navigator.storage?.estimate) return null;

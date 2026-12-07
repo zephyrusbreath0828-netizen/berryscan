@@ -1,49 +1,19 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import clsx from 'clsx';
-import {
-  ArrowLeft,
-  ArrowRight,
-  Camera,
-  Check,
-  ImagePlus,
-  Loader2,
-  RotateCcw,
-  RotateCw,
-  ScanLine,
-  Sparkles,
-  Sun,
-  TriangleAlert,
-  Upload,
-  Wand2,
-} from 'lucide-react';
+import { ArrowLeft, ArrowRight, Camera, Check, ImagePlus, Loader2, RotateCcw, RotateCw, ScanLine, Sparkles, Sun, Upload, Wand2 } from 'lucide-react';
 import { PageHeading } from '../components/Layout';
 import { Badge, Button, Card, Field, SectionHeader, Select, Textarea, TextInput } from '../components/ui';
-import { MaskEditor, SegmentPreview } from '../components/MaskEditor';
-import { BarsChart, Heatmap, MultiLineChart } from '../components/charts';
+import { RegionEditor } from '../components/RegionEditor';
 import { useApp } from '../state/AppContext';
-import { AnalysisError, analyzeMask, analyzeSegments, bandForScore } from '../lib/analyze';
-import { canvasToBlob, createWorkingImage, cropMaskThumbnail, isSupportedImage, loadImageFile, readCaptureDateTime, rotateCanvas, type LoadedImage } from '../lib/image';
-import { buildSegments, cloneMask, detectFruit, maskBBox, maskForMode, maskToBlob, type SegmentationBase, type SegmentMasks } from '../lib/segment';
+import { AnalysisError, analyzeRegion, compareWhiteBalance, detectRegion } from '../lib/analyze';
+import { cropRegionThumbnail, isSupportedImage, loadImageFile, readCaptureDateTime, rotateCanvas, type LoadedImage } from '../lib/image';
 import { detectDeviceType, formatDate } from '../lib/stats';
-import {
-  ANALYSIS_MODE_MAP,
-  ANALYSIS_MODES,
-  CULTIVATION_GROUPS,
-  LIGHTING_CONDITIONS,
-  RATIO_OPTIONS,
-  SCORE_BANDS,
-  type AnalysisMode,
-  type AnalysisOptions,
-  type EditOperation,
-  type LightingCondition,
-  type Metrics,
-} from '../types';
+import { CULTIVATION_GROUPS, LIGHTING_CONDITIONS, type AnalysisOptions, type LightingCondition, type Metrics, type Region, type RegionShape } from '../types';
 
 type Step = 1 | 2 | 3 | 4;
+
 const today = () => new Date().toISOString().slice(0, 10);
-const COMPARE_KEYS: AnalysisMode[] = ['whole', 'fruit', 'peel', 'flesh', 'core'];
-const PIPELINE = ['ノイズ除去（Gaussian Blur）', '背景除去（Otsu 二値化）', '輪郭抽出（findContours）', '最大輪郭・Convex Hull', 'マスク生成'];
 
 export default function NewAnalysisPage() {
   const { settings, addRecord, notify } = useApp();
@@ -52,8 +22,6 @@ export default function NewAnalysisPage() {
 
   const [step, setStep] = useState<Step>(1);
   const [busy, setBusy] = useState(false);
-  const [detecting, setDetecting] = useState(false);
-  const [pipelineStep, setPipelineStep] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [form, setForm] = useState({
     varietyName: '',
@@ -72,60 +40,46 @@ export default function NewAnalysisPage() {
   const [captureDateTime, setCaptureDateTime] = useState('');
   const [deviceType] = useState(() => detectDeviceType());
 
-  const [work, setWork] = useState<{ imageData: ImageData; width: number; height: number; scale: number } | null>(null);
-  const [base, setBase] = useState<SegmentationBase | null>(null);
-  const [peelRatio, setPeelRatio] = useState(settings.peelRatio);
-  const [coreRatio, setCoreRatio] = useState(settings.coreRatio);
-  const [mode, setMode] = useState<AnalysisMode>('flesh');
-  const [manual, setManual] = useState(false);
-  const [edited, setEdited] = useState<Uint8Array | null>(null);
-  const [history, setHistory] = useState<EditOperation[]>([]);
+  const [shape, setShape] = useState<RegionShape>('rect');
+  const [region, setRegion] = useState<Region | null>(null);
+  const [detection, setDetection] = useState<{ confidence: number } | null>(null);
   const [wb, setWb] = useState(settings.whiteBalance);
+  const [compare, setCompare] = useState<{ raw: Metrics; corrected: Metrics } | null>(null);
   const [metrics, setMetrics] = useState<Metrics | null>(null);
-  const [comparison, setComparison] = useState<Partial<Record<AnalysisMode, Metrics>> | null>(null);
-  const [saveAll, setSaveAll] = useState(false);
-  const [saving, setSaving] = useState(false);
 
   const options: AnalysisOptions = useMemo(
-    () => ({ redThreshold: settings.redThreshold, excludeDark: settings.excludeDark, whiteBalance: wb }),
-    [settings.redThreshold, settings.excludeDark, wb],
+    () => ({
+      redThreshold: settings.redThreshold,
+      excludeDark: settings.excludeDark,
+      excludeBackground: settings.excludeBackground,
+      whiteBalance: wb,
+    }),
+    [settings.redThreshold, settings.excludeDark, settings.excludeBackground, wb],
   );
 
-  const masks: SegmentMasks | null = useMemo(() => (base ? buildSegments(base, peelRatio, coreRatio) : null), [base, peelRatio, coreRatio]);
-  const usedMask = useMemo(() => (masks ? edited ?? maskForMode(masks, mode) : null), [masks, edited, mode]);
-  const areaPct = useMemo(() => (usedMask && work ? (maskBBox(usedMask, work.width, work.height).ratio * 100) : 0), [usedMask, work]);
-  const modeMeta = ANALYSIS_MODE_MAP[mode];
-  const band = metrics ? SCORE_BANDS[bandForScore(metrics.colorScore)] : null;
+  const imageData = useMemo(() => {
+    if (!canvas) return null;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    return ctx ? ctx.getImageData(0, 0, canvas.width, canvas.height) : null;
+  }, [canvas]);
 
-  /* -------------------------------- 検出 -------------------------------- */
-
-  const runDetection = useCallback(
-    async (imageData: ImageData) => {
-      setDetecting(true);
-      setPipelineStep(0);
-      setError(null);
-      setBase(null);
-      setEdited(null);
-      setHistory([]);
-      const timer = window.setInterval(() => setPipelineStep((s) => Math.min(PIPELINE.length - 1, s + 1)), 320);
+  // 領域が変わったら WB 比較を更新（間引き）
+  useEffect(() => {
+    if (step !== 3 || !imageData || !region) return;
+    let alive = true;
+    const t = window.setTimeout(() => {
       try {
-        const result = await detectFruit(imageData);
-        setBase(result);
-        if (result.confidence < 45) {
-          notify('認識精度が低めです。必要に応じて手動修正してください。', 'error');
-        } else {
-          notify(`果実を認識しました（認識精度 ${result.confidence}%）`, 'success');
-        }
-      } catch (err) {
-        setError(err instanceof Error ? err.message : '自動認識に失敗しました。');
-      } finally {
-        window.clearInterval(timer);
-        setPipelineStep(PIPELINE.length);
-        setDetecting(false);
+        const result = compareWhiteBalance(imageData, region, { ...options, whiteBalance: true }, 3);
+        if (alive) setCompare(result);
+      } catch {
+        if (alive) setCompare(null);
       }
-    },
-    [notify],
-  );
+    }, 320);
+    return () => {
+      alive = false;
+      window.clearTimeout(t);
+    };
+  }, [step, imageData, region, options]);
 
   const handleFile = async (file: File) => {
     setError(null);
@@ -136,20 +90,16 @@ export default function NewAnalysisPage() {
     setBusy(true);
     try {
       const result = await loadImageFile(file);
-      const working = createWorkingImage(result.canvas);
       setLoaded(result);
       setCanvas(result.canvas);
-      setWork(working);
       setImageSrc(result.canvas.toDataURL('image/jpeg', 0.92));
       setImageName(file.name);
       setCaptureDateTime(await readCaptureDateTime(file));
+      setRegion(null);
+      setDetection(null);
       setMetrics(null);
-      setComparison(null);
-      setMode('flesh');
-      setManual(false);
-      setSaveAll(false);
+      setCompare(null);
       setStep(2);
-      void runDetection(working.imageData);
     } catch (err) {
       setError(err instanceof Error ? err.message : '画像を読み込めませんでした。');
     } finally {
@@ -160,148 +110,97 @@ export default function NewAnalysisPage() {
   const rotate = (dir: 'cw' | 'ccw') => {
     if (!canvas) return;
     const next = rotateCanvas(canvas, dir);
-    const working = createWorkingImage(next);
     setCanvas(next);
-    setWork(working);
     setImageSrc(next.toDataURL('image/jpeg', 0.92));
-    setBase(null);
-    setEdited(null);
-    setHistory([]);
+    setRegion(null);
+    setCompare(null);
     setMetrics(null);
-    setComparison(null);
-    void runDetection(working.imageData);
   };
 
-  /* ------------------------------- 解析対象 ------------------------------- */
-
-  const changeMode = (next: AnalysisMode) => {
-    setMode(next);
-    setEdited(null);
-    setHistory([]);
-    setManual(false);
-  };
-
-  const changeRatio = (kind: 'peel' | 'core', value: number) => {
-    if (kind === 'peel') setPeelRatio(value);
-    else setCoreRatio(value);
-    setEdited(null);
-    setHistory([]);
-  };
-
-  // 選択区分のプレビュー解析（間引き）
-  useEffect(() => {
-    if (!work || !usedMask || step < 3) return;
-    let alive = true;
-    const t = window.setTimeout(() => {
-      try {
-        const result = analyzeMask(work.imageData, usedMask, options, 2);
-        if (alive) {
-          setMetrics(result);
-          setError(null);
-        }
-      } catch (err) {
-        if (alive) {
-          setMetrics(null);
-          setError(err instanceof AnalysisError ? err.message : '解析に失敗しました。');
-        }
-      }
-    }, 180);
-    return () => {
-      alive = false;
-      window.clearTimeout(t);
-    };
-  }, [work, usedMask, options, step]);
-
-  const goResult = () => {
-    if (!work || !masks) return;
+  const autoDetect = () => {
+    if (!imageData) return;
     try {
-      const result = analyzeMask(work.imageData, usedMask as Uint8Array, options, 1);
-      setMetrics(result);
-      const segmentMasks: Partial<Record<AnalysisMode, Uint8Array>> = {};
-      COMPARE_KEYS.forEach((key) => {
-        segmentMasks[key] = maskForMode(masks, key);
-      });
-      setComparison(analyzeSegments(work.imageData, segmentMasks, options, 2));
-      setStep(4);
-      setError(null);
-    } catch (err) {
-      setError(err instanceof AnalysisError ? err.message : '解析に失敗しました。');
+      const result = detectRegion(imageData);
+      const next = shape === 'rect' ? result.rect : result.circle;
+      setRegion(next);
+      setDetection({ confidence: result.confidence });
+      notify(result.method === 'red-mask' ? '果肉領域を検出しました' : '自動検出できなかったため中央に領域を設定しました', result.method === 'red-mask' ? 'success' : 'info');
+    } catch {
+      setError('自動検出に失敗しました。手動で領域を選択してください。');
     }
   };
 
-  /* -------------------------------- 保存 -------------------------------- */
+  const changeShape = (next: RegionShape) => {
+    setShape(next);
+    if (!region || !canvas) return;
+    if (next === 'circle' && region.shape === 'rect') {
+      setRegion({ shape: 'circle', cx: region.x + region.w / 2, cy: region.y + region.h / 2, r: Math.min(region.w, region.h) / 2 });
+    } else if (next === 'rect' && region.shape === 'circle') {
+      setRegion({ shape: 'rect', x: region.cx - region.r, y: region.cy - region.r, w: region.r * 2, h: region.r * 2 });
+    }
+  };
 
-  const buildInput = async (targetMode: AnalysisMode, targetMask: Uint8Array) => {
-    if (!canvas || !work || !base) throw new Error('画像が読み込まれていません。');
-    const [imageBlob, thumbnailBlob, maskBlob] = await Promise.all([
-      canvasToBlob(canvas, 0.9),
-      cropMaskThumbnail(canvas, targetMask, work.width, work.height),
-      maskToBlob(targetMask, work.width, work.height),
-    ]);
-    const result = analyzeMask(work.imageData, targetMask, options, 1);
-    const pct = maskBBox(targetMask, work.width, work.height).ratio * 100;
-    if (pct < 5) throw new Error(`解析対象面積が画像全体の5%未満です（${pct.toFixed(1)}%）。手動修正で領域を広げてください。`);
-    return {
-      ...form,
-      varietyName: form.varietyName.trim(),
-      deviceType,
-      captureDateTime,
-      imageBlob,
-      imageName: imageName || 'berry.jpg',
-      thumbnailBlob,
-      analysisMode: targetMode,
-      confidenceScore: base.confidence,
-      maskArea: Math.round(pct * 100) / 100,
-      manualCorrection: history.length > 0 || targetMode === 'custom',
-      peelRatio,
-      coreRatio,
-      metrics: result,
-      maskBlob,
-      maskWidth: work.width,
-      maskHeight: work.height,
-      contour: base.contour,
-      editHistory: history,
-    };
+  const runAnalysis = () => {
+    if (!imageData || !region) {
+      setError('解析領域を設定してください。');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const result = analyzeRegion(imageData, region, options, 1);
+      setMetrics(result);
+      setStep(4);
+    } catch (err) {
+      setError(err instanceof AnalysisError ? err.message : '画像の解析に失敗しました。領域を確認してください。');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const save = async () => {
-    if (!canvas || !masks || !metrics) return;
-    setSaving(true);
+    if (!canvas || !region || !metrics) return;
+    setBusy(true);
     setError(null);
     try {
-      const targets: { mode: AnalysisMode; mask: Uint8Array }[] = saveAll
-        ? COMPARE_KEYS.map((key) => ({ mode: key, mask: maskForMode(masks, key) }))
-        : [{ mode, mask: usedMask as Uint8Array }];
-      let firstId = '';
-      for (const target of targets) {
-        const input = await buildInput(target.mode, target.mask);
-        const { record, warning } = await addRecord(input);
-        if (!firstId) firstId = record.id;
-        if (warning) notify(warning, 'error');
-      }
-      notify(saveAll ? `${targets.length}件の解析結果を保存しました` : '解析結果を保存しました', 'success');
-      navigate(`/records/${firstId}`);
+      const thumbnailBlob = await cropRegionThumbnail(canvas, region);
+      const imageBlob = await new Promise<Blob>((resolve, reject) =>
+        canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('画像の生成に失敗しました。'))), 'image/jpeg', 0.9),
+      );
+      const { record } = await addRecord({
+        ...form,
+        varietyName: form.varietyName.trim(),
+        deviceType,
+        captureDateTime,
+        imageBlob,
+        imageName: imageName || 'berry.jpg',
+        thumbnailBlob,
+        region,
+        metrics,
+        redThreshold: settings.redThreshold,
+      });
+      notify('解析結果を保存しました', 'success');
+      navigate(`/records/${record.id}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : '保存に失敗しました。');
     } finally {
-      setSaving(false);
+      setBusy(false);
     }
   };
 
   const canNext1 = form.varietyName.trim().length > 0 && form.measurementDate.length > 0;
-  const areaWarning = areaPct > 0 && areaPct < 5 ? '解析対象面積が画像全体の5%未満です。領域を確認してください。' : areaPct > 95 ? '解析対象面積が95%以上です。背景を含んでいる可能性があります。' : null;
 
   return (
     <div>
       <PageHeading
         eyebrow="New analysis"
         title="新規解析"
-        description="断面画像から果実・果皮・果肉・中心部を自動抽出し、選択した領域の果肉色を定量評価します。"
+        description="断面画像を読み込み、解析領域を選んで果肉色を定量評価します。"
         actions={<Badge tone="neutral">Step {step} / 4</Badge>}
       />
 
       <div className="mb-4 flex items-center gap-1.5">
-        {(['撮影情報', '自動認識', '解析対象', '解析結果'] as const).map((label, i) => {
+        {(['撮影情報', '画像表示', '領域選択', '解析結果'] as const).map((label, i) => {
           const n = (i + 1) as Step;
           return (
             <div key={label} className="flex flex-1 items-center gap-1.5">
@@ -316,9 +215,7 @@ export default function NewAnalysisPage() {
       </div>
 
       {error && (
-        <div className="mb-4 flex items-start gap-2 rounded-xl border border-berry-200 bg-berry-50 px-3.5 py-2.5 text-[12px] leading-relaxed text-berry-800">
-          <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" /> {error}
-        </div>
+        <div className="mb-4 rounded-xl border border-berry-200 bg-berry-50 px-3.5 py-2.5 text-[12px] leading-relaxed text-berry-800">{error}</div>
       )}
 
       {step === 1 && (
@@ -397,214 +294,102 @@ export default function NewAnalysisPage() {
         </div>
       )}
 
-      {step === 2 && (
+      {step === 2 && loaded && (
         <Card className="p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <SectionHeader
-              eyebrow="Segmentation"
-              title="自動認識"
-              description={loaded ? `${loaded.width} × ${loaded.height} px${loaded.convertedFromHeic ? '（HEIC から変換）' : ''}` : undefined}
-            />
+            <div>
+              <SectionHeader eyebrow="Preview" title="画像表示" description={`${loaded.width} × ${loaded.height} px${loaded.convertedFromHeic ? '（HEIC から変換）' : ''}`} />
+            </div>
             <div className="flex gap-1.5">
               <Button variant="secondary" size="sm" icon={RotateCcw} onClick={() => rotate('ccw')}>左回転</Button>
               <Button variant="secondary" size="sm" icon={RotateCw} onClick={() => rotate('cw')}>右回転</Button>
             </div>
           </div>
-
-          {detecting ? (
-            <div className="mt-4 grid gap-4 lg:grid-cols-[1.1fr_1fr]">
-              <div className="overflow-hidden rounded-xl bg-ink-950"><img src={imageSrc} alt="解析対象" className="mx-auto max-h-[52vh] w-auto object-contain opacity-70" /></div>
-              <div className="rounded-xl border border-ink-200 p-4">
-                <p className="flex items-center gap-2 text-[13px] font-medium text-ink-800"><Loader2 className="h-4 w-4 animate-spin text-berry-500" /> 果実領域を解析中…</p>
-                <ol className="mt-3 space-y-2">
-                  {PIPELINE.map((label, i) => (
-                    <li key={label} className={clsx('flex items-center gap-2 text-[11.5px]', i <= pipelineStep ? 'text-ink-800' : 'text-ink-300')}>
-                      {i < pipelineStep ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : i === pipelineStep ? <Loader2 className="h-3.5 w-3.5 animate-spin text-berry-500" /> : <span className="h-3.5 w-3.5 rounded-full border border-ink-200" />}
-                      {label}
-                    </li>
-                  ))}
-                </ol>
-                <p className="mt-3 text-[10.5px] leading-relaxed text-ink-400">OpenCV.js による輪郭抽出を使用します。初回はライブラリ読込のため数秒かかる場合があります。</p>
-              </div>
-            </div>
-          ) : (
-            <>
-              <div className="mt-3 grid gap-4 lg:grid-cols-[1.25fr_1fr]">
-                <div>
-                  {masks && work ? (
-                    <SegmentPreview imageSrc={imageSrc} width={work.width} height={work.height} mask={masks.fruit} color={ANALYSIS_MODE_MAP.fruit.color} badge="ヘタ除外果実" />
-                  ) : (
-                    <div className="overflow-hidden rounded-xl bg-ink-950"><img src={imageSrc} alt="解析対象" className="mx-auto max-h-[52vh] w-auto object-contain" /></div>
-                  )}
-                </div>
-                <div className="space-y-3">
-                  <div className="rounded-xl border border-ink-200 p-4">
-                    <p className="eyebrow">Recognition</p>
-                    <div className="mt-2 flex items-end justify-between">
-                      <div>
-                        <p className="text-[11px] text-ink-400">認識精度</p>
-                        <p className="num text-[34px] font-semibold leading-none text-ink-900">{base?.confidence ?? '—'}<span className="ml-1 text-[14px] font-normal text-ink-400">%</span></p>
-                      </div>
-                      <Badge tone={(base?.confidence ?? 0) >= 70 ? 'green' : (base?.confidence ?? 0) >= 45 ? 'amber' : 'red'}>
-                        {(base?.confidence ?? 0) >= 70 ? '良好' : (base?.confidence ?? 0) >= 45 ? '要確認' : '低精度'}
-                      </Badge>
-                    </div>
-                    <div className="mt-3 h-2 overflow-hidden rounded-full bg-ink-100">
-                      <div className={clsx('h-full rounded-full', (base?.confidence ?? 0) >= 70 ? 'bg-emerald-500' : (base?.confidence ?? 0) >= 45 ? 'bg-amber-400' : 'bg-berry-500')} style={{ width: `${Math.max(2, base?.confidence ?? 0)}%` }} />
-                    </div>
-                    <dl className="mt-3 grid grid-cols-2 gap-2 text-[11px]">
-                      <div className="rounded-lg bg-ink-50 px-2 py-1.5"><dt className="text-[9.5px] text-ink-400">果実面積</dt><dd className="num font-semibold">{(base ? base.areaRatio * 100 : 0).toFixed(1)} %</dd></div>
-                      <div className="rounded-lg bg-ink-50 px-2 py-1.5"><dt className="text-[9.5px] text-ink-400">処理方式</dt><dd className="font-semibold">{base?.method === 'opencv' ? 'OpenCV.js' : 'Canvas'}</dd></div>
-                      <div className="rounded-lg bg-ink-50 px-2 py-1.5"><dt className="text-[9.5px] text-ink-400">充実度</dt><dd className="num font-semibold">{((base?.solidity ?? 0) * 100).toFixed(0)} %</dd></div>
-                      <div className="rounded-lg bg-ink-50 px-2 py-1.5"><dt className="text-[9.5px] text-ink-400">ヘタ面積</dt><dd className="num font-semibold">{base?.calyxArea ?? 0} px</dd></div>
-                    </dl>
-                  </div>
-
-                  {base?.warnings.length ? (
-                    <ul className="space-y-1.5">
-                      {base.warnings.map((w) => (
-                        <li key={w} className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-[11px] leading-relaxed text-amber-800">
-                          <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" /> {w}
-                        </li>
-                      ))}
-                    </ul>
-                  ) : null}
-                </div>
-              </div>
-
-              <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
-                <Button variant="ghost" size="sm" icon={ArrowLeft} onClick={() => setStep(1)}>戻る</Button>
-                <div className="flex flex-wrap gap-1.5">
-                  <Button variant="secondary" size="sm" icon={Wand2} loading={detecting} disabled={!work} onClick={() => work && void runDetection(work.imageData)}>再認識</Button>
-                  <Button variant="secondary" size="sm" icon={ScanLine} disabled={!masks} onClick={() => { setManual(true); setStep(3); }}>手動修正へ</Button>
-                  <Button icon={ArrowRight} disabled={!masks} onClick={() => setStep(3)}>解析対象を選ぶ</Button>
-                </div>
-              </div>
-            </>
-          )}
+          <div className="mt-3 overflow-hidden rounded-xl bg-ink-950">
+            <img src={imageSrc} alt="解析対象" className="mx-auto max-h-[58vh] w-auto object-contain" />
+          </div>
+          <div className="mt-4 flex items-center justify-between">
+            <Button variant="ghost" size="sm" icon={ArrowLeft} onClick={() => setStep(1)}>戻る</Button>
+            <Button icon={ArrowRight} onClick={() => setStep(3)}>領域を選択する</Button>
+          </div>
         </Card>
       )}
 
-      {step === 3 && masks && work && (
-        <div className="grid gap-4 lg:grid-cols-[1.2fr_1fr]">
+      {step === 3 && canvas && (
+        <div className="grid gap-4 lg:grid-cols-[1.35fr_1fr]">
           <Card className="p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <SectionHeader eyebrow="Target" title="解析対象" description="領域は自動生成されます。必要に応じて手動修正してください。" />
-              <Badge tone={manual ? 'amber' : 'neutral'}>{manual ? '手動修正モード' : '自動認識'}</Badge>
+              <SectionHeader eyebrow="Region" title="解析領域の選択" />
+              <div className="flex gap-1.5">
+                <Button variant={shape === 'rect' ? 'primary' : 'secondary'} size="sm" onClick={() => changeShape('rect')}>矩形</Button>
+                <Button variant={shape === 'circle' ? 'primary' : 'secondary'} size="sm" onClick={() => changeShape('circle')}>円形</Button>
+                <Button variant="secondary" size="sm" icon={Wand2} onClick={autoDetect}>自動検出</Button>
+              </div>
             </div>
-
             <div className="mt-3">
-              {manual ? (
-                <MaskEditor
-                  imageSrc={imageSrc}
-                  width={work.width}
-                  height={work.height}
-                  mask={usedMask as Uint8Array}
-                  color={modeMeta.color}
-                  onChange={(next, op) => {
-                    setEdited(cloneMask(next));
-                    if (op) setHistory((prev) => [...prev, { ...op, mode }]);
-                  }}
-                />
-              ) : (
-                <SegmentPreview imageSrc={imageSrc} width={work.width} height={work.height} mask={usedMask as Uint8Array} color={modeMeta.color} badge={modeMeta.label} />
-              )}
+              <RegionEditor imageSrc={imageSrc} width={canvas.width} height={canvas.height} region={region} shape={shape} onChange={setRegion} />
             </div>
-
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-ink-400">
-              <span>解析対象: {modeMeta.label} / 面積 {areaPct.toFixed(1)}%</span>
-              <span>{metrics ? `${metrics.sampledPixels.toLocaleString('ja-JP')} 画素` : '—'}</span>
-            </div>
-            {areaWarning && <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">{areaWarning}</p>}
-            {history.length > 0 && <p className="mt-1 text-[10.5px] text-ink-400">手動修正 {history.length} 操作（Undo 可）</p>}
-
+            {detection && <p className="mt-1 text-[10.5px] text-ink-400">自動検出の信頼度: {Math.round(detection.confidence * 100)}%</p>}
             <div className="mt-3 flex items-center justify-between">
               <Button variant="ghost" size="sm" icon={ArrowLeft} onClick={() => setStep(2)}>戻る</Button>
-              <div className="flex gap-1.5">
-                <Button variant="secondary" size="sm" onClick={() => { setManual((v) => !v); if (manual) { setEdited(null); setHistory([]); } }}>
-                  {manual ? '自動認識に戻す' : '手動修正'}
-                </Button>
-                <Button icon={ScanLine} disabled={!metrics} onClick={goResult}>この領域で解析する</Button>
-              </div>
+              <Button icon={ScanLine} loading={busy} disabled={!region} onClick={runAnalysis}>この領域で解析する</Button>
             </div>
           </Card>
 
-          <div className="space-y-3">
-            <Card className="p-4">
-              <SectionHeader eyebrow="Select" title="解析対象を選ぶ" description="選択した領域だけが色解析に使われます。" />
-              <div className="mt-3 space-y-1.5">
-                {ANALYSIS_MODES.map((m) => (
-                  <label
-                    key={m.key}
-                    className={clsx('flex cursor-pointer items-start gap-2.5 rounded-xl border px-3 py-2 transition', mode === m.key ? 'border-ink-800 bg-ink-50/60' : 'border-ink-200 hover:bg-ink-50/50')}
-                  >
-                    <input type="radio" name="analysisMode" className="mt-0.5 h-3.5 w-3.5 accent-berry-600" checked={mode === m.key} onChange={() => changeMode(m.key)} />
-                    <span className="min-w-0">
-                      <span className="flex items-center gap-1.5 text-[12.5px] font-medium text-ink-900">
-                        <span className="h-2 w-2 rounded-full" style={{ backgroundColor: m.color }} /> {m.label}
-                      </span>
-                      <span className="mt-0.5 block text-[10.5px] leading-relaxed text-ink-400">{m.description}</span>
-                    </span>
-                  </label>
-                ))}
-              </div>
-            </Card>
+          <Card className="p-4">
+            <SectionHeader eyebrow="White balance" title="カラー補正" description="グレーワールド法によるホワイトバランス補正。補正前後を比較できます。" />
+            <label className="mt-3 flex items-center justify-between rounded-xl border border-ink-200 px-3 py-2.5">
+              <span className="text-[12.5px] font-medium text-ink-800">補正を有効にする</span>
+              <input type="checkbox" className="h-4 w-4 accent-berry-600" checked={wb} onChange={(e) => setWb(e.target.checked)} />
+            </label>
 
-            <Card className="p-4">
-              <SectionHeader eyebrow="Ratio" title="抽出比率" description="果皮リングの厚みと中心部の径を変更できます。" />
-              <div className="mt-3 space-y-2.5">
-                <div>
-                  <p className="text-[11px] font-medium text-ink-600">果皮の厚み（初期値 15%）</p>
-                  <div className="mt-1 flex flex-wrap gap-1">
-                    {RATIO_OPTIONS.map((r) => (
-                      <button key={r} type="button" onClick={() => changeRatio('peel', r)} className={clsx('rounded-md border px-2 py-1 text-[10.5px]', peelRatio === r ? 'border-amber-400 bg-amber-50 text-amber-800' : 'border-ink-200 text-ink-500')}>{r}%</button>
-                    ))}
-                  </div>
+            {compare ? (
+              <div className="mt-3 space-y-2">
+                <div className="grid grid-cols-2 gap-2">
+                  {([
+                    { label: '補正なし', m: compare.raw, on: false },
+                    { label: '補正あり', m: compare.corrected, on: true },
+                  ] as const).map((item) => (
+                    <div key={item.label} className={clsx('rounded-xl border p-3', item.on && wb ? 'border-berry-300 bg-berry-50/50' : 'border-ink-200')}>
+                      <p className="text-[10.5px] font-medium text-ink-500">{item.label}</p>
+                      <div className="mt-2 h-9 rounded-lg border border-white/40" style={{ backgroundColor: `rgb(${Math.round(item.m.rMean)} ${Math.round(item.m.gMean)} ${Math.round(item.m.bMean)})` }} />
+                      <dl className="mt-2 space-y-0.5 text-[10.5px]">
+                        <div className="flex justify-between"><dt className="text-ink-400">スコア</dt><dd className="num font-semibold text-ink-800">{item.m.colorScore.toFixed(1)}</dd></div>
+                        <div className="flex justify-between"><dt className="text-ink-400">a*</dt><dd className="num text-ink-700">{item.m.aValue.toFixed(1)}</dd></div>
+                        <div className="flex justify-between"><dt className="text-ink-400">Red Index</dt><dd className="num text-ink-700">{item.m.redIndex.toFixed(3)}</dd></div>
+                      </dl>
+                    </div>
+                  ))}
                 </div>
-                <div>
-                  <p className="text-[11px] font-medium text-ink-600">中心部の径（初期値 10%）</p>
-                  <div className="mt-1 flex flex-wrap gap-1">
-                    {RATIO_OPTIONS.map((r) => (
-                      <button key={r} type="button" onClick={() => changeRatio('core', r)} className={clsx('rounded-md border px-2 py-1 text-[10.5px]', coreRatio === r ? 'border-violet-400 bg-violet-50 text-violet-800' : 'border-ink-200 text-ink-500')}>{r}%</button>
-                    ))}
-                  </div>
-                </div>
+                <p className="text-[10.5px] leading-relaxed text-ink-400">
+                  {compare.corrected.gains
+                    ? `ゲイン R${compare.corrected.gains.r.toFixed(2)} / G${compare.corrected.gains.g.toFixed(2)} / B${compare.corrected.gains.b.toFixed(2)}`
+                    : '—'}
+                  　補正により色かぶりを抑え、撮影条件の違いを緩和します。
+                </p>
               </div>
-              <label className="mt-3 flex items-center justify-between rounded-xl border border-ink-200 px-3 py-2">
-                <span className="text-[11.5px] font-medium text-ink-800">ホワイトバランス補正</span>
-                <input type="checkbox" className="h-4 w-4 accent-berry-600" checked={wb} onChange={(e) => setWb(e.target.checked)} />
-              </label>
-              {metrics && (
-                <dl className="mt-3 grid grid-cols-3 gap-1.5 text-center">
-                  <div className="rounded-lg bg-ink-50 py-1.5"><dt className="text-[9.5px] text-ink-400">スコア</dt><dd className="num text-[13px] font-semibold">{metrics.colorScore.toFixed(1)}</dd></div>
-                  <div className="rounded-lg bg-ink-50 py-1.5"><dt className="text-[9.5px] text-ink-400">a*</dt><dd className="num text-[13px] font-semibold">{metrics.aValue.toFixed(1)}</dd></div>
-                  <div className="rounded-lg bg-ink-50 py-1.5"><dt className="text-[9.5px] text-ink-400">赤色率</dt><dd className="num text-[13px] font-semibold">{metrics.redRatio.toFixed(0)}%</dd></div>
-                </dl>
-              )}
-            </Card>
-          </div>
+            ) : (
+              <p className="mt-3 rounded-lg bg-ink-50 px-3 py-2 text-[10.5px] text-ink-400">領域を選択すると補正前後の比較が表示されます。</p>
+            )}
+
+            <div className="mt-3 rounded-lg bg-ink-50 px-3 py-2 text-[10.5px] leading-relaxed text-ink-500">
+              赤色しきい値 a* ≥ {settings.redThreshold}／暗部除外 {settings.excludeDark ? 'ON' : 'OFF'}／背景除外 {settings.excludeBackground ? 'ON' : 'OFF'}
+            </div>
+          </Card>
         </div>
       )}
 
-      {step === 4 && metrics && masks && work && (
+      {step === 4 && metrics && canvas && region && (
         <div className="grid gap-4 lg:grid-cols-[1fr_1.1fr]">
           <Card className="p-4">
             <SectionHeader eyebrow="Result" title="解析結果" description="内容を確認して保存してください。" />
-            <div className="mt-3">
-              <SegmentPreview imageSrc={imageSrc} width={work.width} height={work.height} mask={usedMask as Uint8Array} color={modeMeta.color} badge={modeMeta.label} />
+            <div className="mt-3 overflow-hidden rounded-xl bg-ink-950">
+              <img src={imageSrc} alt="解析画像" className="mx-auto max-h-[40vh] w-auto object-contain" />
             </div>
-            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-ink-400">
-              <span>{modeMeta.label} / 面積 {areaPct.toFixed(1)}%</span>
+            <div className="mt-2 flex items-center justify-between text-[10.5px] text-ink-400">
+              <span>{region.shape === 'rect' ? `矩形 ${Math.round(region.w)}×${Math.round(region.h)}px` : `円形 r=${Math.round(region.r)}px`}</span>
               <span>{metrics.sampledPixels.toLocaleString('ja-JP')} 画素 / WB {metrics.gains ? 'ON' : 'OFF'}</span>
             </div>
-            <div className="mt-3 grid grid-cols-2 gap-2 text-[11px]">
-              <div className="rounded-lg border border-ink-200 px-2.5 py-1.5"><span className="text-ink-400">自動認識精度</span><p className="num font-semibold text-ink-900">{base?.confidence ?? 0}%</p></div>
-              <div className="rounded-lg border border-ink-200 px-2.5 py-1.5"><span className="text-ink-400">手動修正</span><p className="font-semibold text-ink-900">{history.length ? `あり（${history.length}操作）` : 'なし'}</p></div>
-            </div>
-            <label className="mt-3 flex items-start gap-2 rounded-xl border border-ink-200 px-3 py-2">
-              <input type="checkbox" className="mt-0.5 h-4 w-4 accent-berry-600" checked={saveAll} onChange={(e) => setSaveAll(e.target.checked)} />
-              <span className="text-[11px] leading-relaxed text-ink-600">果実全体・果皮・果肉・中心部を同一画像からまとめて保存する（比較用に5件の記録を作成）</span>
-            </label>
           </Card>
 
           <Card className="p-4">
@@ -612,9 +397,10 @@ export default function NewAnalysisPage() {
               <div>
                 <p className="eyebrow">Flesh color score</p>
                 <p className="num mt-1 text-[34px] font-semibold leading-none text-ink-900">{metrics.colorScore.toFixed(1)}</p>
-                <p className="mt-1 text-[11px] text-ink-500">{band?.label}（{band?.min}–{band?.max}）</p>
               </div>
-              <Badge tone="neutral">{modeMeta.label}</Badge>
+              <span className="chip border border-berry-100 bg-berry-50 text-berry-700">
+                {metrics.colorScore >= 80 ? '濃赤' : metrics.colorScore >= 60 ? '赤' : metrics.colorScore >= 40 ? '中間' : metrics.colorScore >= 20 ? '淡赤' : '白色傾向'}
+              </span>
             </div>
             <dl className="mt-4 grid grid-cols-3 gap-2 text-center">
               {[
@@ -632,51 +418,13 @@ export default function NewAnalysisPage() {
               <Row label="Red Index" value={metrics.redIndex.toFixed(3)} />
               <Row label="赤色面積率" value={`${metrics.redRatio.toFixed(1)} %`} />
               <Row label="色ムラ指数" value={metrics.colorVariance.toFixed(2)} />
-              <Row label="解析対象面積" value={`${areaPct.toFixed(1)} %`} />
+              <Row label="ホワイトバランス" value={metrics.gains ? '補正あり' : '補正なし'} />
             </dl>
             <div className="mt-4 flex items-center justify-between">
-              <Button variant="ghost" size="sm" icon={ArrowLeft} onClick={() => setStep(3)}>調整</Button>
-              <Button icon={Sparkles} loading={saving} onClick={() => void save()}>解析して保存</Button>
+              <Button variant="ghost" size="sm" icon={ArrowLeft} onClick={() => setStep(3)}>領域を調整</Button>
+              <Button icon={Sparkles} loading={busy} onClick={() => void save()}>解析して保存</Button>
             </div>
           </Card>
-
-          {comparison && (
-            <Card className="p-4 lg:col-span-2">
-              <SectionHeader eyebrow="Comparison" title="同一画像の区分別比較" description="同じ画像から抽出した果実全体・果皮・果肉・中心部の指標を比較します。" />
-              <div className="mt-4 grid gap-4 lg:grid-cols-3">
-                <div>
-                  <p className="mb-2 text-[11px] font-medium text-ink-600">棒グラフ（果肉色スコア）</p>
-                  <BarsChart items={COMPARE_KEYS.map((key) => ({ label: ANALYSIS_MODE_MAP[key].label, value: comparison[key]?.colorScore ?? 0, color: ANALYSIS_MODE_MAP[key].color }))} />
-                </div>
-                <div>
-                  <p className="mb-2 text-[11px] font-medium text-ink-600">折れ線グラフ（スコア推移）</p>
-                  <MultiLineChart
-                    labels={COMPARE_KEYS.map((key) => ANALYSIS_MODE_MAP[key].short)}
-                    series={[{ label: '果肉色スコア', color: '#e11d48', points: COMPARE_KEYS.map((key) => comparison[key]?.colorScore ?? null) }]}
-                    height={160}
-                  />
-                </div>
-                <div>
-                  <p className="mb-2 text-[11px] font-medium text-ink-600">ヒートマップ（指標別・0–100 正規化）</p>
-                  <Heatmap
-                    rows={COMPARE_KEYS.map((key) => ANALYSIS_MODE_MAP[key].short)}
-                    cols={[{ label: 'スコア' }, { label: 'a*' }, { label: 'RI' }, { label: '赤色率' }, { label: '色ムラ' }]}
-                    values={COMPARE_KEYS.map((key) => {
-                      const m = comparison[key];
-                      if (!m) return [null, null, null, null, null];
-                      return [
-                        m.colorScore,
-                        Math.max(0, Math.min(100, ((m.aValue - 10) / 38) * 100)),
-                        Math.max(0, Math.min(100, ((m.redIndex - 0.1) / 0.5) * 100)),
-                        Math.max(0, Math.min(100, (m.redRatio / 85) * 100)),
-                        Math.max(0, Math.min(100, (m.colorVariance / 12) * 100)),
-                      ];
-                    })}
-                  />
-                </div>
-              </div>
-            </Card>
-          )}
         </div>
       )}
     </div>

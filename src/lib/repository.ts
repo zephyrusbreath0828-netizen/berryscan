@@ -2,9 +2,8 @@
  * データリポジトリ
  * - 解析結果 → Firestore（analysis_records）
  * - 画像・サムネイル → IndexedDB（berryscan_local/local_images）
- * - マスク・輪郭・編集履歴 → IndexedDB（berryscan_local/analysis_masks）
+ * - 解析索引 → IndexedDB（berryscan_local/analysis_cache）
  * - 保存失敗時は端末の未同期キュー（localStorage）へ退避
- * - v1.0.0 のレコードは読み込み時に v1.1.0 形式へ非破壊マイグレーション
  */
 import {
   collection,
@@ -22,22 +21,12 @@ import {
   writeBatch,
   type QueryConstraint,
 } from 'firebase/firestore';
-import {
-  ANALYSIS_MODES,
-  isAnalysisMode,
-  type AnalysisMode,
-  type AnalysisRecord,
-  type NewAnalysisInput,
-  type RepositoryMode,
-  type SortOrder,
-} from '../types';
+import type { AnalysisRecord, NewAnalysisInput, RepositoryMode, SortOrder } from '../types';
 import { COLLECTION, db, isFirebaseConfigured } from './firebase';
 import { imageDb } from './db';
-import { withV110Defaults } from './migrate';
 
 const LOCAL_RECORDS_KEY = 'berryscan:local_records';
 const PENDING_KEY = 'berryscan:pending_records';
-const MIGRATION_KEY = 'berryscan:migration:v110';
 const PAGE_SIZE = 24;
 
 export const repositoryMode: RepositoryMode = isFirebaseConfigured && db ? 'firebase' : 'local';
@@ -61,48 +50,8 @@ function writeJson(key: string, value: unknown): void {
   }
 }
 
-const num = (v: unknown, fallback = 0): number => {
-  const n = typeof v === 'number' ? v : Number(v);
-  return Number.isFinite(n) ? n : fallback;
-};
-const str = (v: unknown, fallback = ''): string => (typeof v === 'string' ? v : fallback);
-
-function localRecords(): AnalysisRecord[] {
-  return readJson<AnalysisRecord[]>(LOCAL_RECORDS_KEY, []).map((r) => withV110Defaults(r));
-}
-
-function pendingRecords(): AnalysisRecord[] {
-  return readJson<AnalysisRecord[]>(PENDING_KEY, []).map((r) => withV110Defaults(r));
-}
-
-/** 端末内の旧形式レコードを一度だけ書き戻す（値は変えない） */
-export function migrateLocalRecords(): number {
-  try {
-    if (localStorage.getItem(MIGRATION_KEY)) return 0;
-    const rows = readJson<AnalysisRecord[]>(LOCAL_RECORDS_KEY, []);
-    const pending = readJson<AnalysisRecord[]>(PENDING_KEY, []);
-    let updated = 0;
-    const nextRows = rows.map((r) => {
-      if (isAnalysisMode((r as Partial<AnalysisRecord>).analysisMode)) return r;
-      updated += 1;
-      return withV110Defaults(r);
-    });
-    const nextPending = pending.map((r) => {
-      if (isAnalysisMode((r as Partial<AnalysisRecord>).analysisMode)) return r;
-      updated += 1;
-      return withV110Defaults(r);
-    });
-    if (updated) {
-      writeJson(LOCAL_RECORDS_KEY, nextRows);
-      writeJson(PENDING_KEY, nextPending);
-    }
-    // Firestore 側は読み取り時に補完するため、ここではローカル分のみ対象
-    localStorage.setItem(MIGRATION_KEY, new Date().toISOString());
-    return updated;
-  } catch {
-    return 0;
-  }
-}
+const localRecords = () => readJson<AnalysisRecord[]>(LOCAL_RECORDS_KEY, []);
+const pendingRecords = () => readJson<AnalysisRecord[]>(PENDING_KEY, []);
 
 function saveLocalRecord(record: AnalysisRecord): void {
   const rows = localRecords().filter((r) => r.id !== record.id);
@@ -126,12 +75,43 @@ function uuid(): string {
     : `bs-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-/** Firestore ドキュメント → アプリのレコード（v1.0.0 データも補完して返す） */
+const num = (v: unknown, fallback = 0): number => {
+  const n = typeof v === 'number' ? v : Number(v);
+  return Number.isFinite(n) ? n : fallback;
+};
+const str = (v: unknown, fallback = ''): string => (typeof v === 'string' ? v : fallback);
+
+/** Firestore ドキュメント → アプリのレコード */
 function toRecord(id: string, raw: Record<string, unknown>): AnalysisRecord {
-  return withV110Defaults({ ...(raw as Partial<AnalysisRecord>), id: str(raw.id, id) || id, createdAt: str(raw.createdAt) });
+  return {
+    id: str(raw.id, id) || id,
+    createdAt: str(raw.createdAt),
+    varietyName: str(raw.varietyName, '（品種未設定）'),
+    plantId: str(raw.plantId) || null,
+    fruitNo: str(raw.fruitNo) || null,
+    measurementDate: str(raw.measurementDate),
+    cultivationGroup: str(raw.cultivationGroup) || null,
+    comment: str(raw.comment) || null,
+    rMean: num(raw.rMean),
+    gMean: num(raw.gMean),
+    bMean: num(raw.bMean),
+    hMean: num(raw.hMean),
+    sMean: num(raw.sMean),
+    vMean: num(raw.vMean),
+    lValue: num(raw.lValue),
+    aValue: num(raw.aValue),
+    bValue: num(raw.bValue),
+    redIndex: num(raw.redIndex),
+    redRatio: num(raw.redRatio),
+    colorVariance: num(raw.colorVariance),
+    colorScore: num(raw.colorScore),
+    deviceType: str(raw.deviceType, '不明'),
+    captureDateTime: str(raw.captureDateTime),
+    lightingCondition: str(raw.lightingCondition, 'その他'),
+  };
 }
 
-/** レコード → Firestore ドキュメント（保存項目のみ） */
+/** レコード → Firestore ドキュメント（仕様の保存項目のみ） */
 function toData(record: AnalysisRecord): Record<string, unknown> {
   const { id, ...rest } = record;
   return { id, ...rest };
@@ -158,7 +138,6 @@ export const repository = {
 
   /** 初回起動時に analysis_records コレクションを自動生成（空のときのみマーカーを作成） */
   async ensureCollection(): Promise<boolean> {
-    migrateLocalRecords();
     if (!db) return false;
     try {
       const ref = doc(db, COLLECTION, '_bootstrap');
@@ -171,7 +150,6 @@ export const repository = {
         colorScore: 0,
         aValue: 0,
         redIndex: 0,
-        analysisMode: 'fruit',
         bootstrap: true,
       });
       return true;
@@ -201,11 +179,11 @@ export const repository = {
       const snap = await getDocs(query(collection(db, COLLECTION), ...constraints));
       const docs = snap.docs.filter((d) => d.id !== '_bootstrap');
       const hasMore = docs.length > size;
-      const pageDocs = hasMore ? docs.slice(0, size) : docs;
+      const pageDocs = (hasMore ? docs.slice(0, size) : docs).filter((d) => d.id !== '_bootstrap');
       const records = pageDocs.map((d) => toRecord(d.id, d.data() as Record<string, unknown>));
       const last = pageDocs[pageDocs.length - 1];
       const nextAfter = last
-        ? String(sort === 'score' ? num((last.data() as Record<string, unknown>).colorScore) : str((last.data() as Record<string, unknown>).createdAt))
+        ? String(sort === 'score' ? num((last.data() as Record<string, unknown>).colorScore) : last.id && str((last.data() as Record<string, unknown>).createdAt))
         : null;
 
       if (!after) {
@@ -235,9 +213,9 @@ export const repository = {
     return localRecords().find((r) => r.id === id) ?? null;
   },
 
-  /** 追加: 画像・マスクは IndexedDB、解析結果は Firestore */
+  /** 追加: 画像は IndexedDB、解析結果は Firestore */
   async create(input: NewAnalysisInput): Promise<CreateResult> {
-    const id = input.recordId ?? uuid();
+    const id = uuid();
     const createdAt = new Date().toISOString();
 
     try {
@@ -248,16 +226,6 @@ export const repository = {
         imageName: input.imageName,
         thumbnailBlob: input.thumbnailBlob,
       });
-      await imageDb.putMask({
-        id,
-        createdAt,
-        width: input.maskWidth,
-        height: input.maskHeight,
-        maskBlob: input.maskBlob,
-        contour: input.contour,
-        editHistory: input.editHistory,
-        segmentScores: {},
-      });
       await imageDb.putCache({
         id,
         linkedImageId: id,
@@ -265,7 +233,6 @@ export const repository = {
         redIndex: input.metrics.redIndex,
         aValue: input.metrics.aValue,
         createdAt,
-        analysisMode: input.analysisMode,
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : '端末内への画像保存に失敗しました。';
@@ -297,12 +264,6 @@ export const repository = {
       deviceType: input.deviceType,
       captureDateTime: input.captureDateTime,
       lightingCondition: input.lightingCondition,
-      analysisMode: input.analysisMode,
-      confidenceScore: input.confidenceScore,
-      maskArea: input.maskArea,
-      manualCorrection: input.manualCorrection,
-      peelRatio: input.peelRatio,
-      coreRatio: input.coreRatio,
     };
 
     if (!db) {
@@ -347,7 +308,7 @@ export const repository = {
     return next;
   },
 
-  /** 個別削除（Firestore + 端末内画像/マスク + 索引） */
+  /** 個別削除（Firestore + 端末内画像 + 索引） */
   async remove(id: string): Promise<void> {
     if (db) {
       try {
@@ -360,7 +321,7 @@ export const repository = {
     writeJson(LOCAL_RECORDS_KEY, localRecords().filter((r) => r.id !== id));
     removePending(id);
     await imageDb.deleteManyCache([id]);
-    revokeUrls(id);
+    objectUrls.delete(id);
   },
 
   /** 一括削除（400 件ずつバッチ） */
@@ -382,7 +343,7 @@ export const repository = {
     writeJson(LOCAL_RECORDS_KEY, localRecords().filter((r) => !ids.includes(r.id)));
     writeJson(PENDING_KEY, pendingRecords().filter((r) => !ids.includes(r.id)));
     await imageDb.deleteManyCache(ids);
-    ids.forEach((id) => revokeUrls(id));
+    ids.forEach((id) => objectUrls.delete(id));
     return deleted;
   },
 
@@ -414,24 +375,6 @@ export const repository = {
       objectUrls.set(thumbKey, thumbnail);
     }
     return { image, thumbnail };
-  },
-
-  /** 端末内の解析対象マスク URL（v1.0.0 の記録は null） */
-  async maskUrl(id: string): Promise<{ maskUrl: string | null; width: number; height: number }> {
-    const key = `${id}:mask`;
-    const cached = objectUrls.get(key);
-    try {
-      const local = await imageDb.getMask(id);
-      if (!local) return { maskUrl: cached ?? null, width: 0, height: 0 };
-      let url = cached ?? null;
-      if (!url) {
-        url = URL.createObjectURL(local.maskBlob);
-        objectUrls.set(key, url);
-      }
-      return { maskUrl: url, width: local.width, height: local.height };
-    } catch {
-      return { maskUrl: cached ?? null, width: 0, height: 0 };
-    }
   },
 
   async pendingCount(): Promise<number> {
@@ -468,14 +411,3 @@ export const repository = {
     }
   },
 };
-
-function revokeUrls(id: string): void {
-  [id, `${id}:thumb`, `${id}:mask`].forEach((key) => {
-    const url = objectUrls.get(key);
-    if (url) URL.revokeObjectURL(url);
-    objectUrls.delete(key);
-  });
-}
-
-/** 比較グラフ用の区分ラベル */
-export const COMPARABLE_MODES = ANALYSIS_MODES.filter((m) => m.comparable).map((m) => m.key);

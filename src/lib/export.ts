@@ -1,5 +1,5 @@
 /** CSV / Excel 出力 */
-import { ANALYSIS_MODE_MAP, type AnalysisRecord } from '../types';
+import type { AnalysisRecord } from '../types';
 
 type Column = { key: keyof AnalysisRecord; label: string };
 
@@ -28,19 +28,7 @@ const COLUMNS: Column[] = [
   { key: 'deviceType', label: '端末' },
   { key: 'captureDateTime', label: '撮影日時' },
   { key: 'lightingCondition', label: '撮影条件' },
-  { key: 'analysisMode', label: '解析対象' },
-  { key: 'confidenceScore', label: '自動認識精度' },
-  { key: 'maskArea', label: '解析対象面積(%)' },
-  { key: 'manualCorrection', label: '手動修正' },
-  { key: 'peelRatio', label: '果皮比率(%)' },
-  { key: 'coreRatio', label: '中心部比率(%)' },
 ];
-
-function formatCell(record: AnalysisRecord, key: keyof AnalysisRecord): unknown {
-  if (key === 'analysisMode') return ANALYSIS_MODE_MAP[record.analysisMode]?.label ?? record.analysisMode;
-  if (key === 'manualCorrection') return record.manualCorrection ? 'あり' : 'なし';
-  return record[key] ?? '';
-}
 
 function cell(value: unknown): string {
   const s = value === null || value === undefined ? '' : String(value);
@@ -49,7 +37,7 @@ function cell(value: unknown): string {
 
 export function recordsToCsv(records: AnalysisRecord[]): string {
   const header = COLUMNS.map((c) => c.label).join(',');
-  const rows = records.map((r) => COLUMNS.map((c) => cell(formatCell(r, c.key))).join(','));
+  const rows = records.map((r) => COLUMNS.map((c) => cell(r[c.key])).join(','));
   return [header, ...rows].join('\r\n');
 }
 
@@ -79,7 +67,7 @@ export function downloadCsv(records: AnalysisRecord[], filename: string): void {
 export async function downloadExcel(records: AnalysisRecord[], filename: string): Promise<void> {
   const XLSX = await import('xlsx');
   const header = COLUMNS.map((c) => c.label);
-  const body = records.map((r) => COLUMNS.map((c) => formatCell(r, c.key)));
+  const body = records.map((r) => COLUMNS.map((c) => r[c.key] ?? ''));
   const ws = XLSX.utils.aoa_to_sheet([header, ...body]);
   ws['!cols'] = COLUMNS.map((c) => ({ wch: Math.max(10, Math.min(28, c.label.length * 2 + 4)) }));
   const wb = XLSX.utils.book_new();
@@ -93,10 +81,6 @@ export async function downloadExcel(records: AnalysisRecord[], filename: string)
     ['果肉色スコア', '0.45×norm(a*) + 0.30×norm(RedIndex) + 0.25×norm(赤色面積率)'],
     ['色階級', '80–100 濃赤 / 60–79 赤 / 40–59 中間 / 20–39 淡赤 / 0–19 白色傾向'],
     ['ホワイトバランス', '解析時に補正 ON の場合、グレーワールド法によるチャンネルゲインを適用'],
-    ['解析対象', '自動セグメンテーション（果実全体・果皮・果肉・中心部・ヘタ含む全体・カスタム）'],
-    ['自動認識精度', '輪郭の充実度・Otsu 分離度・画面端接触・面積妥当性から算出した 0–100 の指標'],
-    ['解析対象面積', '解析対象マスクの画素数 ÷ 画像全体の画素数（%）'],
-    ['手動修正', '手動修正モードでマスクを編集した場合に「あり」'],
   ];
   const ws2 = XLSX.utils.aoa_to_sheet(defs);
   ws2['!cols'] = [{ wch: 16 }, { wch: 72 }];

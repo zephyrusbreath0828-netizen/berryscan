@@ -1,102 +1,22 @@
-/** BerryScan v1.1.0 — 型定義 */
+/** BerryScan v1.0.0 — 型定義 */
 
 export type LightingCondition = '自然光' | 'LED' | '蛍光灯' | 'その他';
 export const LIGHTING_CONDITIONS: LightingCondition[] = ['自然光', 'LED', '蛍光灯', 'その他'];
 
-/* ----------------------------- 解析対象 ----------------------------- */
+export type RegionShape = 'rect' | 'circle';
 
-/** 解析対象（自動セグメント） */
-export type AnalysisMode = 'whole' | 'fruit' | 'peel' | 'flesh' | 'core' | 'custom';
-
-export type AnalysisModeMeta = {
-  key: AnalysisMode;
-  label: string;
-  short: string;
-  /** オーバーレイ表示色 */
-  color: string;
-  /** 薄い背景色（CSS） */
-  tint: string;
-  description: string;
-  /** 比較グラフ等での表示に使う（カスタムは除外可） */
-  comparable: boolean;
-};
-
-export const ANALYSIS_MODES: AnalysisModeMeta[] = [
-  {
-    key: 'whole',
-    label: 'ヘタを含む全体',
-    short: '全体',
-    color: '#dc2626',
-    tint: '#fee2e2',
-    description: '果実全体にヘタ（緑色領域）を加えた範囲。',
-    comparable: true,
-  },
-  {
-    key: 'fruit',
-    label: 'ヘタ除外果実',
-    short: '果実',
-    color: '#ef4444',
-    tint: '#fee2e2',
-    description: '果実本体のみ。ヘタ・背景を除いた全周。',
-    comparable: true,
-  },
-  {
-    key: 'peel',
-    label: '果皮のみ',
-    short: '果皮',
-    color: '#eab308',
-    tint: '#fef9c3',
-    description: '果実外周のリング状領域。厚みは比率で変更できます。',
-    comparable: true,
-  },
-  {
-    key: 'flesh',
-    label: '果肉のみ',
-    short: '果肉',
-    color: '#2563eb',
-    tint: '#dbeafe',
-    description: '果実全体から果皮と中心部を除いた領域（果肉 = 全体 − 果皮 − 中心部）。',
-    comparable: true,
-  },
-  {
-    key: 'core',
-    label: '中心部のみ',
-    short: '中心',
-    color: '#7c3aed',
-    tint: '#ede9fe',
-    description: '重心から推定した中心部。径は比率で変更できます。',
-    comparable: true,
-  },
-  {
-    key: 'custom',
-    label: 'カスタム',
-    short: 'カスタム',
-    color: '#0f766e',
-    tint: '#ccfbf1',
-    description: '手動修正モードで作成・調整した任意領域。',
-    comparable: false,
-  },
-];
-
-export const ANALYSIS_MODE_MAP: Record<AnalysisMode, AnalysisModeMeta> = ANALYSIS_MODES.reduce(
-  (acc, m) => ({ ...acc, [m.key]: m }),
-  {} as Record<AnalysisMode, AnalysisModeMeta>,
-);
-
-export function isAnalysisMode(value: unknown): value is AnalysisMode {
-  return typeof value === 'string' && ANALYSIS_MODES.some((m) => m.key === value);
-}
-
-/** 果皮・中心部の比率（%）選択肢 */
-export const RATIO_OPTIONS = [5, 10, 15, 20, 25] as const;
-
-/* ----------------------------- 解析オプション ----------------------------- */
+/** 解析領域（画像座標） */
+export type Region =
+  | { shape: 'rect'; x: number; y: number; w: number; h: number }
+  | { shape: 'circle'; cx: number; cy: number; r: number };
 
 export type AnalysisOptions = {
   /** 赤色面積率のしきい値（Lab a*） */
   redThreshold: number;
   /** 暗部（種子・陰影）を除外 */
   excludeDark: boolean;
+  /** 白背景を除外 */
+  excludeBackground: boolean;
   /** ホワイトバランス補正 */
   whiteBalance: boolean;
 };
@@ -133,25 +53,6 @@ export type Metrics = {
 
 export type ScoreBandKey = 'deep' | 'red' | 'mid' | 'pale' | 'white';
 
-/* ----------------------------- 手動修正 ----------------------------- */
-
-export type EditTool = 'add' | 'subtract' | 'polygon' | 'lasso' | 'eraser' | 'removeRegion';
-
-export type EditOperation = {
-  tool: EditTool;
-  brush: number;
-  /** 正規化座標（0..1）を x,y 順に格納。ポリゴンは頂点列。 */
-  points: number[];
-  /** 適用先の解析対象 */
-  mode: AnalysisMode;
-  at: string;
-};
-
-export const BRUSH_SIZES = [5, 10, 20, 50, 100] as const;
-export const ZOOM_LEVELS = [0.5, 1, 2, 4, 8] as const;
-
-/* ----------------------------- Firestore ----------------------------- */
-
 /** Firestore analysis_records のドキュメント（フィールド名は仕様どおり） */
 export type AnalysisRecord = {
   id: string;
@@ -178,17 +79,6 @@ export type AnalysisRecord = {
   deviceType: string;
   captureDateTime: string;
   lightingCondition: string;
-  /* v1.1.0 追加 */
-  analysisMode: AnalysisMode;
-  /** 自動認識精度 0–100 */
-  confidenceScore: number;
-  /** 解析対象面積（画像全体に対する %） */
-  maskArea: number;
-  manualCorrection: boolean;
-  /** 果皮リング厚み（% of radius） */
-  peelRatio: number;
-  /** 中心部径（% of area） */
-  coreRatio: number;
 };
 
 export type NewAnalysisInput = {
@@ -204,23 +94,10 @@ export type NewAnalysisInput = {
   imageBlob: Blob;
   imageName: string;
   thumbnailBlob: Blob;
-  analysisMode: AnalysisMode;
-  confidenceScore: number;
-  maskArea: number;
-  manualCorrection: boolean;
-  peelRatio: number;
-  coreRatio: number;
+  region: Region;
   metrics: Metrics;
-  maskBlob: Blob;
-  /** 一括保存時に同一IDを共有する場合の上書き用 */
-  recordId?: string;
-  maskWidth: number;
-  maskHeight: number;
-  contour: number[];
-  editHistory: EditOperation[];
+  redThreshold: number;
 };
-
-/* ----------------------------- IndexedDB ----------------------------- */
 
 /** IndexedDB berryscan_local / local_images */
 export type LocalImage = {
@@ -231,21 +108,6 @@ export type LocalImage = {
   thumbnailBlob: Blob;
 };
 
-/** IndexedDB berryscan_local / analysis_masks（v1.1.0 追加） */
-export type LocalMask = {
-  id: string;
-  createdAt: string;
-  width: number;
-  height: number;
-  /** 解析対象マスク（PNG, 白=対象） */
-  maskBlob: Blob;
-  /** 認識輪郭（正規化 0..1 の x,y 配列） */
-  contour: number[];
-  editHistory: EditOperation[];
-  /** 同一画像内の区分別スコア（比較用） */
-  segmentScores: Partial<Record<AnalysisMode, number>>;
-};
-
 /** IndexedDB berryscan_local / analysis_cache */
 export type AnalysisCacheEntry = {
   id: string;
@@ -254,7 +116,6 @@ export type AnalysisCacheEntry = {
   redIndex: number;
   aValue: number;
   createdAt: string;
-  analysisMode?: AnalysisMode;
 };
 
 export type RecordFilters = {
@@ -262,7 +123,6 @@ export type RecordFilters = {
   plantId: string;
   measurementDate: string;
   query: string;
-  mode: string;
 };
 
 export type SortOrder = 'newest' | 'oldest' | 'score';
@@ -275,8 +135,6 @@ export type StoredSettings = {
   excludeBackground: boolean;
   whiteBalance: boolean;
   analysisCount: number;
-  peelRatio: number;
-  coreRatio: number;
 };
 
 export const SCORE_BANDS: Record<

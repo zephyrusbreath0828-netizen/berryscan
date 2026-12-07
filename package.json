@@ -1,9 +1,9 @@
 {
   "name": "berryscan",
   "private": true,
-  "version": "1.1.0",
+  "version": "1.0.0",
   "type": "module",
-  "description": "BerryScan — イチゴ果肉色アナライザー v1.1.0 (自動セグメンテーション対応)",
+  "description": "BerryScan — イチゴ果肉色アナライザー v1.0.0 (React + TypeScript + Firestore + PWA)",
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "build": "vite build",

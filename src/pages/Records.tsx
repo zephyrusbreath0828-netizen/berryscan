@@ -8,9 +8,9 @@ import { PageHeading } from '../components/Layout';
 import { repository } from '../lib/repository';
 import { downloadCsv, downloadExcel, exportFilename } from '../lib/export';
 import { filterRecords, formatDate, sortRecords, uniqueValues } from '../lib/stats';
-import { ANALYSIS_MODE_MAP, ANALYSIS_MODES, type AnalysisRecord, type RecordFilters, type SortOrder } from '../types';
+import type { AnalysisRecord, RecordFilters, SortOrder } from '../types';
 
-const EMPTY: RecordFilters = { variety: '', plantId: '', measurementDate: '', query: '', mode: '' };
+const EMPTY: RecordFilters = { variety: '', plantId: '', measurementDate: '', query: '' };
 
 export default function RecordsPage() {
   const { records, loading, hasMore, loadMore, sort, refresh, deleteRecord, deleteRecords, notify, totalCount } = useApp();
@@ -102,10 +102,6 @@ export default function RecordsPage() {
           </Select>
           <TextInput className="w-[120px]" placeholder="個体ID" value={filters.plantId} onChange={(e) => setFilters({ ...filters, plantId: e.target.value })} aria-label="個体ID" />
           <TextInput className="w-[145px]" type="date" value={filters.measurementDate} onChange={(e) => setFilters({ ...filters, measurementDate: e.target.value })} aria-label="測定日" />
-          <Select className="w-auto min-w-[120px]" value={filters.mode} onChange={(e) => setFilters({ ...filters, mode: e.target.value })} aria-label="解析対象">
-            <option value="">すべての解析対象</option>
-            {ANALYSIS_MODES.map((m) => <option key={m.key} value={m.key}>{m.label}</option>)}
-          </Select>
           <Select className="w-auto min-w-[120px]" value={sort} onChange={(e) => void refresh(e.target.value as SortOrder)} aria-label="並び順">
             <option value="newest">新しい順</option>
             <option value="oldest">古い順</option>
@@ -154,11 +150,8 @@ export default function RecordsPage() {
                     <Thumb id={r.id} />
                     <span className="min-w-0">
                       <span className="block truncate text-[13px] font-medium text-ink-900">{r.varietyName}</span>
-                      <span className="flex flex-wrap items-center gap-1.5 text-[10.5px] text-ink-400">
-                        <span className="rounded px-1 py-0.5 text-[9.5px] font-medium" style={{ backgroundColor: `${ANALYSIS_MODE_MAP[r.analysisMode]?.color ?? '#e11d48'}14`, color: ANALYSIS_MODE_MAP[r.analysisMode]?.color ?? '#be123c' }}>
-                          {ANALYSIS_MODE_MAP[r.analysisMode]?.label ?? r.analysisMode}
-                        </span>
-                        <span className="truncate">{[r.plantId && `個体 ${r.plantId}`, r.fruitNo && `No.${r.fruitNo}`, r.cultivationGroup].filter(Boolean).join(' ・ ') || '—'}</span>
+                      <span className="block truncate text-[10.5px] text-ink-400">
+                        {[r.plantId && `個体 ${r.plantId}`, r.fruitNo && `No.${r.fruitNo}`, r.cultivationGroup].filter(Boolean).join(' ・ ') || '—'}
                       </span>
                     </span>
                   </Link>

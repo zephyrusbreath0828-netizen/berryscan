@@ -1,5 +1,5 @@
 /** 集計・整形ユーティリティ */
-import { ANALYSIS_MODE_MAP, type AnalysisMode, type AnalysisRecord, type RecordFilters, type SortOrder } from '../types';
+import type { AnalysisRecord, RecordFilters, SortOrder } from '../types';
 
 export function filterRecords(records: AnalysisRecord[], f: RecordFilters): AnalysisRecord[] {
   const q = f.query.trim().toLowerCase();
@@ -7,7 +7,6 @@ export function filterRecords(records: AnalysisRecord[], f: RecordFilters): Anal
     if (f.variety && r.varietyName !== f.variety) return false;
     if (f.plantId && !(r.plantId ?? '').toLowerCase().includes(f.plantId.toLowerCase())) return false;
     if (f.measurementDate && r.measurementDate !== f.measurementDate) return false;
-    if (f.mode && r.analysisMode !== f.mode) return false;
     if (q) {
       const hay = [r.varietyName, r.plantId, r.fruitNo, r.comment, r.cultivationGroup, r.lightingCondition]
         .filter(Boolean)
@@ -140,55 +139,4 @@ export function detectDeviceType(): string {
   if (/Macintosh|Mac OS X/.test(ua)) return 'Mac';
   if (/Linux/.test(ua)) return 'Linux PC';
   return 'その他';
-}
-
-export type ModeAverage = { mode: AnalysisMode; label: string; color: string; mean: number; count: number };
-
-/** 解析対象（区分）別の平均スコア */
-export function modeAverages(records: AnalysisRecord[]): ModeAverage[] {
-  const map = new Map<AnalysisMode, number[]>();
-  records.forEach((r) => {
-    const list = map.get(r.analysisMode) ?? [];
-    list.push(r.colorScore);
-    map.set(r.analysisMode, list);
-  });
-  return [...map.entries()]
-    .map(([mode, scores]) => ({
-      mode,
-      label: ANALYSIS_MODE_MAP[mode]?.short ?? mode,
-      color: ANALYSIS_MODE_MAP[mode]?.color ?? '#e11d48',
-      mean: Math.round((scores.reduce((a, b) => a + b, 0) / scores.length) * 10) / 10,
-      count: scores.length,
-    }))
-    .sort((a, b) => b.mean - a.mean);
-}
-
-/** 品種 × 解析対象 の平均スコア（ヒートマップ用） */
-export function modeVarietyMatrix(records: AnalysisRecord[]) {
-  const varieties = [...new Set(records.map((r) => r.varietyName || '未設定'))].sort((a, b) => a.localeCompare(b, 'ja')).slice(0, 8);
-  const modes = [...new Set(records.map((r) => r.analysisMode))];
-  const cells = varieties.map((variety) =>
-    modes.map((mode) => {
-      const rows = records.filter((r) => (r.varietyName || '未設定') === variety && r.analysisMode === mode);
-      if (!rows.length) return null;
-      return Math.round((rows.reduce((a, r) => a + r.colorScore, 0) / rows.length) * 10) / 10;
-    }),
-  );
-  return { varieties, modes, cells };
-}
-
-/** 測定日 × 区分 の系列（折れ線用） */
-export function modeSeries(records: AnalysisRecord[]) {
-  const dates = [...new Set(records.map((r) => r.measurementDate))].sort();
-  const modes = [...new Set(records.map((r) => r.analysisMode))];
-  const series = modes.map((mode) => ({
-    mode,
-    label: ANALYSIS_MODE_MAP[mode]?.short ?? mode,
-    color: ANALYSIS_MODE_MAP[mode]?.color ?? '#e11d48',
-    points: dates.map((date) => {
-      const rows = records.filter((r) => r.measurementDate === date && r.analysisMode === mode);
-      return rows.length ? Math.round((rows.reduce((a, r) => a + r.colorScore, 0) / rows.length) * 10) / 10 : null;
-    }),
-  }));
-  return { dates, series };
 }
